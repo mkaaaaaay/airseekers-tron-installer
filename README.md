@@ -213,6 +213,8 @@ write it back from a Linux PC.
   mowers, with the MowBite card and map.
 - [MowBite Updater](https://github.com/mkaaaaaay/mowbite-updater): keeps OpenMower, MowBite and the planner up to
   date on OpenMower mowers.
+- [MowBite for the Airseekers Tron](https://mowbite.com/airseekers-tron/): the web page with links to MowBite OS, the
+  installer, the releases and the Discord.
 - [MowBite Discord](https://discord.gg/VpPFRx9Ce4): questions, test reports and news.
 
 ## Build
