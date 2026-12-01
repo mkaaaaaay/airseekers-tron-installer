@@ -2,7 +2,7 @@
   <img src="docs/logo.svg" alt="MowBite logo" width="96">
 </p>
 
-<h1 align="center">MowBite OS installer</h1>
+<h1 align="center">MowBite OS installer for the Airseekers Tron</h1>
 
 <p align="center">
   Puts MowBite OS on an Airseekers Tron from a Windows or Linux PC over a USB cable.<br>
