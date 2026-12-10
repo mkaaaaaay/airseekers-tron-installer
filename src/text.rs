@@ -1538,6 +1538,190 @@ mod tests {
         }
     }
 
+    /// A mower that starts at once and then answers the kernel questions in turn; host.kernel_probe is answered with
+    /// `probe` and takes the fake off USB, host.usb_mode brings it back.
+    struct KernelFirst<'a> {
+        fake: &'a Fake,
+        probe: Option<String>,
+        reports: RefCell<Vec<std::result::Result<crate::net::KernelSeen, String>>>,
+        requests: RefCell<Vec<String>>,
+    }
+
+    impl FirstStart for KernelFirst<'_> {
+        async fn confirm(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+        async fn kernel(&self) -> Result<std::result::Result<crate::net::KernelSeen, String>> {
+            let mut left = self.reports.borrow_mut();
+            Ok(if left.is_empty() {
+                Err("no answer".into())
+            } else {
+                left.remove(0)
+            })
+        }
+        async fn request(&self, method: &str) -> Result<Option<String>> {
+            self.requests.borrow_mut().push(method.to_owned());
+            match method {
+                "host.kernel_probe" => *self.fake.absent.borrow_mut() = self.probe.is_none(),
+                "host.usb_mode" => *self.fake.absent.borrow_mut() = false,
+                _ => {}
+            }
+            Ok(if method == "host.kernel_probe" {
+                self.probe.clone()
+            } else {
+                None
+            })
+        }
+    }
+
+    fn seen(own: bool, failed: &[&str]) -> std::result::Result<crate::net::KernelSeen, String> {
+        Ok(crate::net::KernelSeen {
+            release: if own {
+                "6.12.69-10-mowbite"
+            } else {
+                "5.10.209"
+            }
+            .into(),
+            own,
+            failed: failed.iter().map(|f| f.to_string()).collect(),
+        })
+    }
+
+    /// An owner who agrees to the write and answers the offer with `take`.
+    struct Offered(Script, bool);
+
+    impl Owner for Offered {
+        fn say(&self, text: &str) {
+            self.0.say(text)
+        }
+        fn agree(&self, ask: &Ask) -> bool {
+            self.0.agree(ask)
+        }
+        fn offer(&self, ask: &Ask) -> bool {
+            self.0.say(&ask.text);
+            self.1
+        }
+        fn back(&self, why: &str, other_wifi: bool) -> Option<Back> {
+            self.0.back(why, other_wifi)
+        }
+        fn end(&self, ok: bool, text: &str, more: &[String]) {
+            self.0.end(ok, text, more)
+        }
+        fn again(&self) -> bool {
+            self.0.again()
+        }
+    }
+
+    async fn kernel_run(take: bool, first: &KernelFirst<'_>, w: &mut World) -> (bool, Offered) {
+        *first.fake.findings.borrow_mut() = vec![Finding::Offer {
+            code: "fake.kernel".into(),
+            details: "6.12.69-10-mowbite".into(),
+        }];
+        let owner = Offered(Script::agreeing(), take);
+        let ok = run(
+            first.fake,
+            &mut w.store,
+            &w.work,
+            &w.tables,
+            &w.base,
+            &mut w.inputs,
+            Goal::Install,
+            first,
+            &owner,
+            &Bar::new(&[]),
+            &w.cancel,
+            &mut Gast,
+        )
+        .await
+        .unwrap();
+        (ok, owner)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_kernel_is_tried_then_written_in_a_second_usb_session() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        let first = KernelFirst {
+            fake: &fake,
+            probe: None,
+            // The start before the trial, gone while it restarts, the trial, then the kernel on boot.
+            reports: RefCell::new(vec![
+                seen(false, &[]),
+                Err("gone".into()),
+                seen(true, &[]),
+                seen(true, &[]),
+            ]),
+            requests: RefCell::default(),
+        };
+        let (ok, _) = kernel_run(true, &first, &mut w).await;
+        assert!(ok);
+        assert_eq!(
+            *first.requests.borrow(),
+            ["host.kernel_probe", "host.usb_mode"]
+        );
+        assert_eq!((fake.ran("write"), fake.ran("write_kernel")), (1, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_left_out_failed_or_refused_trial_keeps_the_vendor_kernel() {
+        // Left out: no trial, no second session.
+        let mut w = World::new();
+        let fake = Fake::default();
+        let first = KernelFirst {
+            fake: &fake,
+            probe: None,
+            reports: RefCell::default(),
+            requests: RefCell::default(),
+        };
+        let (ok, _) = kernel_run(false, &first, &mut w).await;
+        assert!(ok);
+        assert!(first.requests.borrow().is_empty());
+        assert_eq!(fake.ran("write_kernel"), 0);
+
+        // The trial came back with the vendor kernel.
+        let mut w = World::new();
+        let fake = Fake::default();
+        let first = KernelFirst {
+            fake: &fake,
+            probe: None,
+            reports: RefCell::new(vec![Err("gone".into()), seen(false, &[])]),
+            requests: RefCell::default(),
+        };
+        let (ok, owner) = kernel_run(true, &first, &mut w).await;
+        assert!(ok);
+        assert_eq!(*first.requests.borrow(), ["host.kernel_probe"]);
+        assert_eq!(fake.ran("write_kernel"), 0);
+        assert!(
+            owner
+                .0
+                .ended
+                .borrow()
+                .iter()
+                .any(|t| t == word("frame.kernel_kept"))
+        );
+
+        // Refused, as with the login on.
+        let mut w = World::new();
+        let fake = Fake::default();
+        let first = KernelFirst {
+            fake: &fake,
+            probe: Some("UNAUTHORIZED: login".into()),
+            reports: RefCell::default(),
+            requests: RefCell::default(),
+        };
+        let (ok, owner) = kernel_run(true, &first, &mut w).await;
+        assert!(ok);
+        assert_eq!(fake.ran("write_kernel"), 0);
+        assert!(
+            owner
+                .0
+                .said
+                .borrow()
+                .iter()
+                .any(|t| t.contains("UNAUTHORIZED: login"))
+        );
+    }
+
     /// Another Wi-Fi when asked; an install after a check goes on with the inputs of the world.
     struct Gast;
 
