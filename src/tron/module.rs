@@ -122,7 +122,7 @@ fn kernel_for(inputs: &Inputs, b: &Backup, store: &crate::store::Store) -> Resul
         .kernel
         .as_ref()
         .context("the release has no kernel package")?;
-    let k = Kernel::read(&package.path)?;
+    let k = Kernel::read(package)?;
     let fdt = fit::read_boot(&saved(store, "boot")?)?.fdt_sha256;
     k.fits(saved_sha256(b, "uboot")?, fdt.as_deref())
         .map_err(|kept| anyhow!("{}: the kernel does not fit this Tron", kept.code()))?;
@@ -424,7 +424,7 @@ impl<P: Port> Mower for Tron<P> {
         );
         let mut findings = c.findings;
         if let Some(package) = &inputs.kernel {
-            let k = Kernel::read(&package.path)?;
+            let k = Kernel::read(package)?;
             let fdt = fit::read_boot(&boot).ok().and_then(|b| b.fdt_sha256);
             findings.push(match k.fits(saved_sha256(b, "uboot")?, fdt.as_deref()) {
                 Ok(()) => Finding::Offer {
@@ -571,8 +571,8 @@ impl<P: Port> Mower for Tron<P> {
         self.port.restart(disk).await.context(WrittenNotRestarted)
     }
 
-    fn kernel_trial(&self, taken: &[String]) -> bool {
-        taken.iter().any(|c| c == KERNEL_OFFER)
+    fn kernel_offer(&self) -> Option<&'static str> {
+        Some(KERNEL_OFFER)
     }
 
     /// boot still holds the vendor kernel of the backup and recovery the kernel of the trial: boot gets the kernel,

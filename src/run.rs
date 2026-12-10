@@ -494,6 +494,18 @@ impl<'m, M: Mower> Driver<'m, M> {
         self.agree_taking(Vec::new())
     }
 
+    /// The release of the new kernel when the owner took the kernel offer.
+    pub fn kernel_release(&self) -> Option<&str> {
+        let code = self.mower.kernel_offer()?;
+        if !self.run.taken.iter().any(|c| c == code) {
+            return None;
+        }
+        self.run.findings.iter().find_map(|f| match f {
+            Finding::Offer { code: c, details } if c == code => Some(details.as_str()),
+            _ => None,
+        })
+    }
+
     /// The owner agreed to the write and took these offers of the checks.
     pub fn agree_taking(&mut self, taken: Vec<String>) -> Result<()> {
         if self.run.step != Step::Agree {
@@ -578,7 +590,7 @@ impl<'m, M: Mower> Driver<'m, M> {
         if self.run.step != Step::FirstStart {
             bail!("no first start to confirm now");
         }
-        if self.run.goal == Goal::Install && self.mower.kernel_trial(&self.run.taken) {
+        if self.run.goal == Goal::Install && self.kernel_release().is_some() {
             return self.to(Step::KernelProbe);
         }
         self.to(Step::Done)

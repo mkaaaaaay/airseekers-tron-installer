@@ -93,8 +93,9 @@ pub struct KernelSeen {
 }
 
 impl KernelSeen {
-    pub fn passed(&self) -> bool {
-        self.own && self.failed.is_empty()
+    /// The kernel of `release` runs with all checks passed.
+    pub fn passed(&self, release: Option<&str>) -> bool {
+        self.own && self.failed.is_empty() && release == Some(self.release.as_str())
     }
 }
 
@@ -544,7 +545,12 @@ mod tests {
         assert_eq!(seen.release, "6.12.69-10-mowbite");
         assert!(seen.own);
         assert_eq!(seen.failed, ["modem"]);
-        assert!(!seen.passed());
+        assert!(!seen.passed(Some("6.12.69-10-mowbite")));
+        let mut fine = seen.clone();
+        fine.failed.clear();
+        assert!(fine.passed(Some("6.12.69-10-mowbite")));
+        assert!(!fine.passed(Some("6.12.69-11-mowbite")));
+        assert!(!fine.passed(None));
         // Another challenge, or a report changed beside the proof, is refused.
         assert!(judge_kernel(&answer, key, "c2").is_err());
         answer["result"]["checks"]["modem"] = json!("ok");

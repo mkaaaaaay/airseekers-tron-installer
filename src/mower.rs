@@ -326,9 +326,10 @@ pub trait Mower {
     /// Checks that the backup belongs to this device, then writes back what this folder wrote.
     async fn back(&self, dev: Self::Device, backup: &Backup, ctx: &mut Ctx<'_>) -> Result<()>;
 
-    /// After the first start: whether a trial start of a new kernel follows, from the offers the owner took.
-    fn kernel_trial(&self, _taken: &[String]) -> bool {
-        false
+    /// The code of the offer that brings a new kernel: taken, a trial start follows the first start, and the
+    /// details of the offer name the release the trial has to report.
+    fn kernel_offer(&self) -> Option<&'static str> {
+        None
     }
     /// After a passed trial start: the new kernel becomes the one the device starts, the old one its way out.
     async fn write_kernel(

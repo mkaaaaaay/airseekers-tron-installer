@@ -160,8 +160,8 @@ impl Mower for Fake {
         self.calls.borrow_mut().push("back");
         self.write_error.borrow_mut().take().map_or(Ok(()), Err)
     }
-    fn kernel_trial(&self, taken: &[String]) -> bool {
-        taken.iter().any(|c| c == "fake.kernel")
+    fn kernel_offer(&self) -> Option<&'static str> {
+        Some("fake.kernel")
     }
     async fn write_kernel(&self, _: (), _: &Backup, _: &Inputs, _: &mut Ctx<'_>) -> Result<()> {
         self.calls.borrow_mut().push("write_kernel");

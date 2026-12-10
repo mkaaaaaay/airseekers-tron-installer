@@ -818,6 +818,11 @@ const FRAME: &[(&str, &str, &str)] = &[
         "The new kernel ran, but this is missing: {failed}. The vendor kernel stays; please report it.",
     ),
     (
+        "frame.kernel_other_release",
+        "Statt des angebotenen Kerns {want} lief {seen}. Der Hersteller-Kern bleibt; bitte melde das.",
+        "Instead of the kernel on offer, {want}, {seen} ran. The vendor kernel stays; please report it.",
+    ),
+    (
         "frame.kernel_not_back",
         "Der Mäher meldet sich nicht mehr. Schalte ihn aus und wieder ein und starte den Installer erneut mit \
          demselben Ordner.",
@@ -868,6 +873,19 @@ pub fn word(code: &str) -> &str {
 }
 
 /// The text of a code, or the code when the module has none.
+/// What is wrong with a kernel report that did not pass, for the owner.
+fn kernel_problem(seen: &crate::net::KernelSeen, release: Option<&str>) -> String {
+    if !seen.own {
+        word("frame.kernel_fell_back").to_owned()
+    } else if seen.failed.is_empty() {
+        word("frame.kernel_other_release")
+            .replace("{want}", release.unwrap_or("-"))
+            .replace("{seen}", &seen.release)
+    } else {
+        word("frame.kernel_checks_failed").replace("{failed}", &seen.failed.join(", "))
+    }
+}
+
 pub fn text_of<'a>(texts: &[(&str, &'a str, &'a str)], code: &'a str) -> &'a str {
     texts
         .iter()
@@ -1128,6 +1146,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                     continue;
                 }
                 log.info("kernel_probe", "asked");
+                let release = driver.kernel_release().map(str::to_owned);
                 let since = tokio::time::Instant::now();
                 let mut gone = false;
                 let mut hinted = false;
@@ -1141,17 +1160,11 @@ pub async fn run<M: Mower, F: FirstStart>(
                                     seen.release, seen.own, seen.failed
                                 ),
                             );
-                            if !seen.passed() {
-                                owner.say(
-                                    &word(if seen.own {
-                                        "frame.kernel_checks_failed"
-                                    } else {
-                                        "frame.kernel_fell_back"
-                                    })
-                                    .replace("{failed}", &seen.failed.join(", ")),
-                                );
+                            let passed = seen.passed(release.as_deref());
+                            if !passed {
+                                owner.say(&kernel_problem(&seen, release.as_deref()));
                             }
-                            break seen.passed();
+                            break passed;
                         }
                         // Still the start before the trial: it restarts a few seconds after its answer.
                         Ok(_) => {}
@@ -1196,6 +1209,7 @@ pub async fn run<M: Mower, F: FirstStart>(
             }
             Next::KernelNetwork => {
                 owner.waits(word("frame.kernel_start"));
+                let release = driver.kernel_release().map(str::to_owned);
                 let since = tokio::time::Instant::now();
                 loop {
                     match first.kernel().await? {
@@ -1207,11 +1221,8 @@ pub async fn run<M: Mower, F: FirstStart>(
                                     seen.release, seen.own, seen.failed
                                 ),
                             );
-                            if !seen.passed() {
-                                owner.say(
-                                    &word("frame.kernel_checks_failed")
-                                        .replace("{failed}", &seen.failed.join(", ")),
-                                );
+                            if !seen.passed(release.as_deref()) {
+                                owner.say(&kernel_problem(&seen, release.as_deref()));
                             }
                             break;
                         }
@@ -1698,6 +1709,29 @@ mod tests {
                 .borrow()
                 .iter()
                 .any(|t| t == word("frame.kernel_kept"))
+        );
+
+        // The kernel of another release came up: not the one on offer.
+        let mut w = World::new();
+        let fake = Fake::default();
+        let mut other = seen(true, &[]).unwrap();
+        other.release = "6.12.69-9-mowbite".into();
+        let first = KernelFirst {
+            fake: &fake,
+            probe: None,
+            reports: RefCell::new(vec![Err("gone".into()), Ok(other)]),
+            requests: RefCell::default(),
+        };
+        let (ok, owner) = kernel_run(true, &first, &mut w).await;
+        assert!(ok);
+        assert_eq!(fake.ran("write_kernel"), 0);
+        assert!(
+            owner
+                .0
+                .said
+                .borrow()
+                .iter()
+                .any(|t| t.contains("6.12.69-9-mowbite"))
         );
 
         // Refused, as with the login on.

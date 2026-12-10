@@ -4,10 +4,12 @@
 //! U-Boot and the drivers fit that board. Otherwise the vendor kernel stays and the owner is told why.
 
 use super::pack::Archive;
+use crate::mower::Bundle;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::Read;
+#[cfg(test)]
 use std::path::Path;
 
 pub const SCHEMA: u64 = 1;
@@ -97,11 +99,25 @@ fn take(entry: &mut impl Read, limit: u64, name: &str) -> Result<Vec<u8>> {
 }
 
 impl Kernel {
-    /// Reads the package at path, whose signature the frame checked; every file has the size and sha256 that
-    /// kernel.json names, and modules.tar holds only the module folder of the release.
-    pub fn read(path: &Path) -> Result<Self> {
-        let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    /// Reads the package whose signature the frame checked, once, and only when its bytes still have the sha256
+    /// taken then; every file has the size and sha256 that kernel.json names, and modules.tar holds only the module
+    /// folder of the release.
+    pub fn read(package: &Bundle) -> Result<Self> {
+        let path = &package.path;
+        let len = std::fs::metadata(path)
+            .with_context(|| path.display().to_string())?
+            .len();
+        ensure!(
+            len <= MAX_JSON + MAX_ITB + MAX_MODULES,
+            "the kernel package is too large"
+        );
+        let data = std::fs::read(path).with_context(|| path.display().to_string())?;
+        ensure!(
+            crate::store::hex(&Sha256::digest(&data)) == package.sha256,
+            "{} changed since its signature was checked",
+            path.display()
+        );
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&data[..]));
         let (mut json, mut itb, mut modules) = (None, None, None);
         for entry in tar.entries()? {
             let mut entry = entry?;
@@ -295,6 +311,12 @@ pub(crate) mod tests {
         path
     }
 
+    /// The package at path as the frame found it.
+    pub(crate) fn found(path: std::path::PathBuf) -> Bundle {
+        let sha256 = crate::store::hex(&Sha256::digest(std::fs::read(&path).unwrap()));
+        Bundle { path, sha256 }
+    }
+
     fn fdt() -> String {
         crate::store::hex(&Sha256::digest(b"board"))
     }
@@ -302,13 +324,13 @@ pub(crate) mod tests {
     #[test]
     fn a_package_is_read_and_fits_only_the_tried_board() {
         let dir = tempfile::tempdir().unwrap();
-        let k = Kernel::read(&package(
+        let k = Kernel::read(&found(package(
             dir.path(),
             b"itb",
             &modules(RELEASE),
             &fdt(),
             |_| {},
-        ))
+        )))
         .unwrap();
         assert_eq!(k.release, RELEASE);
         assert_eq!(k.fits(UBOOT, Some(&fdt())), Ok(()));
@@ -325,7 +347,7 @@ pub(crate) mod tests {
         let read = |change: fn(&mut serde_json::Value), modules: &[u8]| {
             let d = dir.path().join(format!("{}", rand_dir()));
             std::fs::create_dir(&d).unwrap();
-            Kernel::read(&package(&d, b"itb", modules, &fdt(), change))
+            Kernel::read(&found(package(&d, b"itb", modules, &fdt(), change)))
         };
         let good = modules(RELEASE);
         assert!(read(|m| m["boot_itb"]["size"] = 4.into(), &good).is_err());
@@ -336,6 +358,13 @@ pub(crate) mod tests {
         // Modules of another build would not load under this kernel.
         assert!(read(|_| {}, &modules("6.12.69-9-mowbite")).is_err());
         assert!(read(|_| {}, &good).is_ok());
+        // A package swapped after its signature was checked.
+        let mut swapped = found(package(dir.path(), b"itb", &good, &fdt(), |_| {}));
+        swapped.sha256 = fdt();
+        let Err(err) = Kernel::read(&swapped) else {
+            panic!("a swapped package was read");
+        };
+        assert!(err.to_string().contains("changed since"), "{err}");
     }
 
     fn rand_dir() -> u64 {
@@ -356,13 +385,13 @@ pub(crate) mod tests {
     #[test]
     fn the_modules_go_below_usr_lib() {
         let dir = tempfile::tempdir().unwrap();
-        let k = Kernel::read(&package(
+        let k = Kernel::read(&found(package(
             dir.path(),
             b"itb",
             &modules(RELEASE),
             &fdt(),
             |_| {},
-        ))
+        )))
         .unwrap();
         let mut a = Archive::new(0);
         k.add_modules(&mut a).unwrap();
