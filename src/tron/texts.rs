@@ -321,6 +321,55 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "Das Geschriebene wird zurückgelesen und verglichen.",
         "Reading back what was written and comparing it.",
     ),
+    (
+        "tron.kernel_offer",
+        "Für diese Tron gibt es den MowBite-Kern, einen eigenen Linux-Kern. Er bringt: Neustart durch den Watchdog \
+         bei einem Hänger, Abschalten nach wiederholten Abstürzen, Mobilfunk mit Firewall und eSIM, SMS-Meldungen, \
+         Diebstahlalarm und RTK über SIM oder Funk. Ohne ihn läuft MowBite OS mit dem Hersteller-Kern, diese \
+         Funktionen fehlen dann.",
+        "There is the MowBite kernel for this Tron, a Linux kernel of its own. It brings: a restart by the watchdog \
+         when it hangs, switching off after repeated crashes, mobile data with firewall and eSIM, SMS messages, theft \
+         alarm and RTK over SIM or radio. Without it MowBite OS runs on the vendor kernel and these are missing.",
+    ),
+    (
+        "tron.kernel_offer_ask",
+        "So geht es: Der neue Kern kommt zuerst nur auf den Ersatzplatz. Nach dem ersten Start startet die Tron \
+         einmal zur Probe damit. Hängt sie dabei, startet sie von selbst oder nach Aus und Ein wieder mit dem \
+         Hersteller-Kern. Erst wenn die Probe gelingt, kommt der neue Kern fest auf den Startplatz, der \
+         Hersteller-Kern bleibt als Notausgang, und mit der Sicherung geht alles zurück. Das Restrisiko: Fällt beim \
+         Schreiben des Startplatzes (wenige Sekunden) der Strom aus, startet die Tron erst nach „Zurück“ im \
+         Installer wieder. Den neuen Kern mitnehmen?",
+        "How it goes: the new kernel first goes onto the spare place only. After the first start the Tron starts \
+         once on trial with it. If it hangs, it starts again with the vendor kernel by itself or after off and on. \
+         Only when the trial passes does the new kernel go onto the start place for good; the vendor kernel stays \
+         as the way out, and the backup takes everything back. What is left: should the power fail while the start \
+         place is written (a few seconds), the Tron starts only after \"back\" in the installer. Take the new \
+         kernel?",
+    ),
+    (
+        "tron.kernel_kept_uboot",
+        "Der Startlader dieser Tron ist nicht der, an dem der Rückweg nach einem misslungenen Probestart geprüft \
+         wurde. Sie behält den Hersteller-Kern, MowBite OS läuft damit. Bitte melde das, dann prüfen wir ihn.",
+        "The loader of this Tron is not the one the way back after a failed trial start was checked on. It keeps \
+         the vendor kernel, MowBite OS runs on it. Please report this, so we can check it.",
+    ),
+    (
+        "tron.kernel_kept_board",
+        "Die Hardware-Beschreibung (Gerätebaum) dieser Tron weicht von der geprüften ab. Sie behält den \
+         Hersteller-Kern, MowBite OS läuft damit. Bitte melde das, dann prüfen wir sie.",
+        "The hardware description (device tree) of this Tron differs from the one checked. It keeps the vendor \
+         kernel, MowBite OS runs on it. Please report this, so we can check it.",
+    ),
+    (
+        "tron.check_kernel",
+        "Vor dem Einspielen des Kerns wird geprüft, dass auf der Tron noch alles wie nach dem Probestart ist.",
+        "Before the kernel is written, checking that the Tron is still as after the trial start.",
+    ),
+    (
+        "tron.write_kernel",
+        "Der neue Kern wird geschrieben und zurückgelesen.",
+        "Writing the new kernel and reading it back.",
+    ),
 ];
 
 #[cfg(test)]
@@ -335,6 +384,7 @@ mod tests {
         include_str!("gpt.rs"),
         include_str!("identity.rs"),
         include_str!("image.rs"),
+        include_str!("kernel.rs"),
         include_str!("module.rs"),
         include_str!("contents.rs"),
         include_str!("port.rs"),

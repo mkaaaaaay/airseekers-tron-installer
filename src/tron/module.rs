@@ -1,17 +1,23 @@
 //! The Tron as a mower of the installer: backup of the whole flash, checks on the backup, a rootfs with the pack
-//! of this device, written into the rootfs partition only.
+//! of this device, written into the rootfs partition. When the owner takes the MowBite kernel, it goes into
+//! recovery with the system for one trial start; once that passed it goes into boot and the vendor kernel from the
+//! backup into recovery, as the way out.
 
 use super::backup::{self, file_name, open_raw};
+use super::kernel::Kernel;
 use super::port::Port;
-use super::{back, checks, contents, gpt, identity, image, pack, rootfs, tables, texts};
+use super::{back, checks, contents, fit, gpt, identity, image, pack, rootfs, tables, texts};
 use crate::disk::{Disk, SECTOR};
 use crate::mower::*;
 use crate::run::Goal;
 use anyhow::{Context, Result, anyhow, ensure};
+use sha2::Digest;
 use std::fs::File;
 use std::path::PathBuf;
 
 const NO_SERIAL: &str = "tron.no_serial";
+/// The offer of the MowBite kernel; its details name the release, its question is "tron.kernel_offer_ask".
+pub const KERNEL_OFFER: &str = "tron.kernel_offer";
 /// The meta partition is 128 MiB on a Tron; it is read whole, so a larger one is refused.
 const META_MAX_BYTES: u64 = 256 << 20;
 
@@ -98,6 +104,82 @@ fn saved(store: &crate::store::Store, area: &str) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     std::io::Read::read_to_end(&mut open_raw(store, &file_name(area))?, &mut out)?;
     Ok(out)
+}
+
+/// sha256 of a saved area as the backup lists it.
+fn saved_sha256<'a>(b: &'a Backup, area: &str) -> Result<&'a str> {
+    let file = file_name(area);
+    b.files
+        .iter()
+        .find(|(f, _)| *f == file)
+        .map(|(_, sum)| sum.as_str())
+        .with_context(|| format!("{file} is not in the backup"))
+}
+
+/// The kernel package of the inputs, once it fits this Tron by its backup.
+fn kernel_for(inputs: &Inputs, b: &Backup, store: &crate::store::Store) -> Result<Kernel> {
+    let package = inputs
+        .kernel
+        .as_ref()
+        .context("the release has no kernel package")?;
+    let k = Kernel::read(&package.path)?;
+    let fdt = fit::read_boot(&saved(store, "boot")?)?.fdt_sha256;
+    k.fits(saved_sha256(b, "uboot")?, fdt.as_deref())
+        .map_err(|kept| anyhow!("{}: the kernel does not fit this Tron", kept.code()))?;
+    Ok(k)
+}
+
+/// A plan for `image`, a file of `count` sectors, into the start of partition `name`.
+fn area_plan(
+    table: &[Part],
+    name: &str,
+    image: PathBuf,
+    count: u64,
+    sha256: String,
+) -> Result<WritePlan> {
+    let p = part(table, name)?;
+    Ok(WritePlan {
+        partition: p.name.clone(),
+        first_sector: p.first_sector,
+        sectors: count,
+        partition_sectors: sectors(p),
+        image,
+        sha256,
+        also: Vec::new(),
+    })
+}
+
+/// Writes `data` into the start of partition `name` and reads it back.
+async fn write_bytes<D: Disk>(
+    disk: D,
+    table: &[Part],
+    name: &str,
+    data: &[u8],
+    ctx: &Ctx<'_>,
+) -> Result<D> {
+    let sha = crate::store::hex(&sha2::Sha256::digest(data));
+    let plan = area_plan(table, name, PathBuf::new(), data.len() as u64 / SECTOR, sha)?;
+    image::write_and_verify(disk, table, &mut &data[..], &plan, ctx.cancel, ctx.progress).await
+}
+
+/// Writes the saved partition `name` back when the device holds something else there; reads it first.
+async fn back_if_changed<D: Disk>(
+    mut disk: D,
+    table: &[Part],
+    b: &Backup,
+    name: &str,
+    ctx: &Ctx<'_>,
+) -> Result<D> {
+    let area = backup::areas(table, disk.sectors())?
+        .into_iter()
+        .find(|a| a.name == name)
+        .with_context(|| format!("no area {name}"))?;
+    let now = backup::read_area(&mut disk, &area, ctx.cancel, &mut |_| {}, &mut |_| Ok(())).await?;
+    if now == saved_sha256(b, name)? {
+        return Ok(disk);
+    }
+    let (plan, mut src) = back::plan(ctx.store, b, name, ctx.progress)?;
+    image::write_and_verify(disk, table, &mut src, &plan, ctx.cancel, ctx.progress).await
 }
 
 /// The vendor rootfs read straight from its backup file, frame by frame; the file passed the check against
@@ -310,7 +392,11 @@ impl<P: Port> Mower for Tron<P> {
         if !dev.compared {
             ctx.progress.step("tron.compare_device");
             // A system this folder wrote differs from the backup on purpose; the boot areas still have to match.
-            let skip: &[&str] = if ctx.system_written { &["rootfs"] } else { &[] };
+            let skip: &[&str] = if ctx.system_written {
+                &["rootfs", "boot", "recovery"]
+            } else {
+                &[]
+            };
             if let Some(area) =
                 backup::differs_from_device(&mut dev.disk, b, skip, ctx.cancel, ctx.progress)
                     .await?
@@ -336,7 +422,22 @@ impl<P: Port> Mower for Tron<P> {
             version.as_deref(),
             &firmware(inputs)?,
         );
-        Ok(c.findings)
+        let mut findings = c.findings;
+        if let Some(package) = &inputs.kernel {
+            let k = Kernel::read(&package.path)?;
+            let fdt = fit::read_boot(&boot).ok().and_then(|b| b.fdt_sha256);
+            findings.push(match k.fits(saved_sha256(b, "uboot")?, fdt.as_deref()) {
+                Ok(()) => Finding::Offer {
+                    code: KERNEL_OFFER.into(),
+                    details: k.release.clone(),
+                },
+                Err(kept) => Finding::Info {
+                    code: kept.code().into(),
+                    details: k.release.clone(),
+                },
+            });
+        }
+        Ok(findings)
     }
 
     async fn prepare(
@@ -347,11 +448,16 @@ impl<P: Port> Mower for Tron<P> {
         ctx: &mut Ctx<'_>,
     ) -> Result<WritePlan> {
         let known = tables::parse(&ctx.tables.raw)?;
+        let kernel = if ctx.taken.iter().any(|c| c == KERNEL_OFFER) {
+            Some(kernel_for(inputs, b, ctx.store)?)
+        } else {
+            None
+        };
         let vendor = vendor_rootfs(ctx, b)?;
         let mtime = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
-        let archive = contents::build(&vendor, &known, inputs, mtime)?;
+        let archive = contents::build(&vendor, &known, inputs, kernel.as_ref(), mtime)?;
         drop(vendor);
         let filled = pack::pack(archive, image::room(base))?;
         std::fs::create_dir_all(&ctx.work.path)?;
@@ -362,18 +468,33 @@ impl<P: Port> Mower for Tron<P> {
         let removes_out = Removes(Some(out.clone()));
         let sha256 = image::fill_base(base, &filled, &out)?;
         let rootfs = part(&b.table, "rootfs")?;
-        let plan = WritePlan {
+        let mut plan = WritePlan {
             partition: rootfs.name.clone(),
             first_sector: rootfs.first_sector,
             sectors: out.metadata()?.len() / SECTOR,
             partition_sectors: sectors(rootfs),
             image: out,
             sha256,
+            also: Vec::new(),
         };
         ensure!(
             plan.fits(),
             "the new system does not fill the rootfs partition exactly"
         );
+        // The kernel for the trial start: recovery only, boot keeps the vendor kernel until the trial passed.
+        if let Some(k) = kernel {
+            let data = k.image();
+            let path = ctx.work.path.join("mowbite-kernel.img");
+            std::fs::write(&path, &data)?;
+            let sha = crate::store::hex(&sha2::Sha256::digest(&data));
+            plan.also.push(area_plan(
+                &b.table,
+                "recovery",
+                path,
+                data.len() as u64 / SECTOR,
+                sha,
+            )?);
+        }
         removes_out.keep();
         Ok(plan)
     }
@@ -398,14 +519,21 @@ impl<P: Port> Mower for Tron<P> {
         );
         let mut src = File::open(&plan.image).context(NothingWritten)?;
         ctx.progress.step("tron.write");
-        let disk =
-            image::write_and_verify(dev.disk, &mut src, plan, ctx.cancel, ctx.progress).await?;
+        let mut disk =
+            image::write_and_verify(dev.disk, &table, &mut src, plan, ctx.cancel, ctx.progress)
+                .await?;
         drop(src);
-        if let Err(e) = std::fs::remove_file(&plan.image) {
-            ctx.log.info(
-                "tron.work_image_kept",
-                &format!("{}: {e}", plan.image.display()),
-            );
+        for more in &plan.also {
+            ctx.progress.step("tron.write_kernel");
+            let mut src = File::open(&more.image)?;
+            disk = image::write_and_verify(disk, &table, &mut src, more, ctx.cancel, ctx.progress)
+                .await?;
+        }
+        for path in std::iter::once(&plan.image).chain(plan.also.iter().map(|p| &p.image)) {
+            if let Err(e) = std::fs::remove_file(path) {
+                ctx.log
+                    .info("tron.work_image_kept", &format!("{}: {e}", path.display()));
+            }
         }
         self.port.restart(disk).await.context(WrittenNotRestarted)
     }
@@ -420,13 +548,111 @@ impl<P: Port> Mower for Tron<P> {
     async fn back(&self, mut dev: Self::Device, b: &Backup, ctx: &mut Ctx<'_>) -> Result<()> {
         ctx.progress.step("tron.check_backup");
         let table = read_table(&mut dev.disk).await.context(NothingWritten)?;
-        back::belongs_here(&mut dev.disk, &table, b)
+        // A folder that wrote here may have written the kernel areas too.
+        let skip: &[&str] = if ctx.system_written {
+            &back::KERNEL_AREAS
+        } else {
+            &[]
+        };
+        back::belongs_here(&mut dev.disk, &table, b, skip)
             .await
             .context(NothingWritten)?;
-        let (plan, mut src) = back::plan(ctx.store, b, ctx.progress).context(NothingWritten)?;
+        let (plan, mut src) =
+            back::plan(ctx.store, b, "rootfs", ctx.progress).context(NothingWritten)?;
         ctx.progress.step("tron.write_back");
-        let disk =
-            image::write_and_verify(dev.disk, &mut src, &plan, ctx.cancel, ctx.progress).await?;
+        let mut disk =
+            image::write_and_verify(dev.disk, &table, &mut src, &plan, ctx.cancel, ctx.progress)
+                .await?;
+        drop(src);
+        // boot first: from then on both start the vendor kernel.
+        for name in back::KERNEL_AREAS {
+            disk = back_if_changed(disk, &table, b, name, ctx).await?;
+        }
+        self.port.restart(disk).await.context(WrittenNotRestarted)
+    }
+
+    fn kernel_trial(&self, taken: &[String]) -> bool {
+        taken.iter().any(|c| c == KERNEL_OFFER)
+    }
+
+    /// boot still holds the vendor kernel of the backup and recovery the kernel of the trial: boot gets the kernel,
+    /// then recovery the vendor kernel from the backup. Between the two writes both start the kernel that passed, so
+    /// a retry that finds the kernel in boot writes recovery only.
+    async fn write_kernel(
+        &self,
+        mut dev: Self::Device,
+        b: &Backup,
+        inputs: &Inputs,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<()> {
+        ctx.progress.step("tron.check_kernel");
+        let table = read_table(&mut dev.disk).await.context(NothingWritten)?;
+        ensure!(
+            table == b.table,
+            anyhow!("tron.table_changed: the partition table changed").context(NothingWritten)
+        );
+        let k = kernel_for(inputs, b, ctx.store).context(NothingWritten)?;
+        let data = k.image();
+        let boot = part(&table, "boot")?;
+        let rec = part(&table, "recovery")?;
+        let mut boot_head = vec![0u8; data.len()];
+        dev.disk
+            .read(boot.first_sector, &mut boot_head)
+            .await
+            .context(NothingWritten)?;
+        // boot already holds the kernel when an earlier attempt stopped between the two writes.
+        let boot_done = boot_head == data;
+        if !boot_done {
+            let areas = backup::areas(&table, dev.disk.sectors()).context(NothingWritten)?;
+            let boot_area = areas
+                .iter()
+                .find(|a| a.name == "boot")
+                .context("no area boot")
+                .context(NothingWritten)?;
+            let boot_now = backup::read_area(
+                &mut dev.disk,
+                boot_area,
+                ctx.cancel,
+                &mut |_| {},
+                &mut |_| Ok(()),
+            )
+            .await
+            .context(NothingWritten)?;
+            ensure!(
+                boot_now == saved_sha256(b, "boot")?,
+                anyhow!("tron.device_changed: boot is not the vendor kernel of the backup")
+                    .context(NothingWritten)
+            );
+            let mut head = vec![0u8; data.len()];
+            dev.disk
+                .read(rec.first_sector, &mut head)
+                .await
+                .context(NothingWritten)?;
+            ensure!(
+                head == data,
+                anyhow!("tron.device_changed: recovery does not hold the kernel of the trial")
+                    .context(NothingWritten)
+            );
+        }
+        ctx.progress.step("tron.write_kernel");
+        let disk = if boot_done {
+            dev.disk
+        } else {
+            write_bytes(dev.disk, &table, "boot", &data, ctx).await?
+        };
+        let (plan, mut src) = back::plan(ctx.store, b, "boot", ctx.progress)?;
+        let plan = WritePlan {
+            partition: "recovery".into(),
+            first_sector: rec.first_sector,
+            partition_sectors: sectors(rec),
+            ..plan
+        };
+        ensure!(
+            plan.sectors <= plan.partition_sectors,
+            "the saved boot partition is larger than recovery"
+        );
+        let disk = image::write_and_verify(disk, &table, &mut src, &plan, ctx.cancel, ctx.progress)
+            .await?;
         self.port.restart(disk).await.context(WrittenNotRestarted)
     }
 }
@@ -606,6 +832,169 @@ mod tests {
         assert_eq!(next, Next::Done);
     }
 
+    /// A kernel package for the small flash at path: approved for its saved uboot and the device tree of its boot
+    /// unless `uboot` names another.
+    fn kernel_for_flash(dir: &Path, flash: &Path, uboot: Option<&str>) -> (Bundle, Vec<u8>) {
+        let disk = std::fs::read(flash).unwrap();
+        let boot = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
+        let parts = layout(boot.div_ceil(SECTOR));
+        let range = |i: usize| (parts[i].1 * SECTOR) as usize..((parts[i].2 + 1) * SECTOR) as usize;
+        let saved_uboot = crate::store::hex(&Sha256::digest(&disk[range(0)]));
+        let fdt = fit::read_boot(&disk[range(2)]).unwrap().fdt_sha256.unwrap();
+        let itb: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        let path = crate::tron::kernel::tests::package(
+            dir,
+            &itb,
+            &crate::tron::kernel::tests::modules(crate::tron::kernel::tests::RELEASE),
+            &fdt,
+            |m| m["approved"]["uboot"] = serde_json::json!([uboot.unwrap_or(&saved_uboot)]),
+        );
+        let data = std::fs::read(&path).unwrap();
+        (
+            Bundle {
+                path,
+                sha256: crate::store::hex(&Sha256::digest(&data)),
+            },
+            itb,
+        )
+    }
+
+    #[tokio::test]
+    async fn the_kernel_goes_to_recovery_for_the_trial_then_to_boot_and_all_goes_back() {
+        let mut w = world();
+        let (path, section) = flash(w.dir.path());
+        w.tables = Tables { raw: section };
+        w.base = base(w.dir.path());
+        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let (package, itb) = kernel_for_flash(w.dir.path(), &path, None);
+        w.inputs.kernel = Some(package);
+        let before = std::fs::read(&path).unwrap();
+        let boot_len = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
+        let parts = layout(boot_len.div_ceil(SECTOR));
+        let range = |i: usize| (parts[i].1 * SECTOR) as usize..((parts[i].2 + 1) * SECTOR) as usize;
+        let (boot, recovery) = (range(2), range(3));
+
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        let Next::Agree(findings) = w.until_asked(&mut d).await.unwrap() else {
+            panic!("no question before the write");
+        };
+        assert!(findings.contains(&Finding::Offer {
+            code: KERNEL_OFFER.into(),
+            details: crate::tron::kernel::tests::RELEASE.into(),
+        }));
+        assert!(d.agree_taking(vec!["another.offer".into()]).is_err());
+        d.agree_taking(vec![KERNEL_OFFER.into()]).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
+        let after = std::fs::read(&path).unwrap();
+        // rootfs and the start of recovery, nothing else.
+        assert_eq!(&after[recovery.start..recovery.start + itb.len()], &itb[..]);
+        assert_eq!(after[..recovery.start], before[..recovery.start]);
+        let r = rootfs_range();
+        assert_eq!(
+            after[recovery.start + 1024..r.start],
+            before[recovery.start + 1024..r.start]
+        );
+        assert_eq!(after[r.end..], before[r.end..]);
+
+        d.started().unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::KernelProbe);
+        d.kernel_probed(true).unwrap();
+        // Still started: the frame asks it into USB mode.
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::UsbMode);
+        tron.port.started.set(false);
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::KernelNetwork);
+        let now = std::fs::read(&path).unwrap();
+        assert_eq!(&now[boot.start..boot.start + itb.len()], &itb[..]);
+        assert_eq!(
+            &now[recovery.start..recovery.start + boot.len()],
+            &before[boot.clone()]
+        );
+        assert_eq!(now[..boot.start], before[..boot.start]);
+        d.kernel_started().unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Done);
+
+        // A retry after a stop between the two writes (boot and recovery both hold the kernel) writes recovery.
+        let mut cut = std::fs::read(&path).unwrap();
+        cut[recovery.start..recovery.start + itb.len()].copy_from_slice(&itb);
+        std::fs::write(&path, &cut).unwrap();
+        tron.port.started.set(false);
+        let found = tron.detect().await.unwrap().unwrap();
+        let (dev, _) = tron.open(&found, &mut ctx(&mut w)).await.unwrap();
+        let b = d.run.backup.clone().unwrap();
+        let mut c = Ctx {
+            store: &mut w.store,
+            work: &w.work,
+            tables: &w.tables,
+            progress: &Quiet,
+            cancel: &w.cancel,
+            log: &Quiet,
+            system_written: true,
+            taken: &[],
+        };
+        tron.write_kernel(dev, &b, &w.inputs, &mut c).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), now);
+
+        // Back writes rootfs, boot and recovery of the backup: the flash is as before.
+        tron.port.started.set(false);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Back).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Done);
+        let back = std::fs::read(&path).unwrap();
+        let diff = back.iter().zip(&before).position(|(a, b)| a != b);
+        assert!(back == before, "back differs at {diff:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_trial_keeps_the_vendor_kernel_and_another_loader_gets_no_offer() {
+        let mut w = world();
+        let (path, section) = flash(w.dir.path());
+        w.tables = Tables { raw: section };
+        w.base = base(w.dir.path());
+        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let other = crate::store::hex(&Sha256::digest(b"another loader"));
+        let (package, _) = kernel_for_flash(w.dir.path(), &path, Some(&other));
+        w.inputs.kernel = Some(package);
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        let Next::Agree(findings) = w.until_asked(&mut d).await.unwrap() else {
+            panic!("no question before the write");
+        };
+        assert!(!findings.iter().any(|f| matches!(f, Finding::Offer { .. })));
+        assert!(
+            findings.iter().any(
+                |f| matches!(f, Finding::Info { code, .. } if code == "tron.kernel_kept_uboot")
+            )
+        );
+        assert!(d.agree_taking(vec![KERNEL_OFFER.into()]).is_err());
+
+        // With the loader known the offer comes; a trial that does not pass ends the run with the vendor kernel.
+        let mut w = world();
+        let (path, section) = flash(w.dir.path());
+        w.tables = Tables { raw: section };
+        w.base = base(w.dir.path());
+        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let (package, _) = kernel_for_flash(w.dir.path(), &path, None);
+        w.inputs.kernel = Some(package);
+        let before = std::fs::read(&path).unwrap();
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        assert!(matches!(
+            w.until_asked(&mut d).await.unwrap(),
+            Next::Agree(_)
+        ));
+        d.agree_taking(vec![KERNEL_OFFER.into()]).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
+        d.started().unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::KernelProbe);
+        d.kernel_probed(false).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Done);
+        assert!(d.run.kernel_kept);
+        let boot_len = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
+        let parts = layout(boot_len.div_ceil(SECTOR));
+        let boot = (parts[2].1 * SECTOR) as usize..((parts[2].2 + 1) * SECTOR) as usize;
+        assert_eq!(std::fs::read(&path).unwrap()[boot.clone()], before[boot]);
+    }
+
     /// An OS bundle whose platform file lists `chassis` for the motor board and 0.6.36 for the blade board.
     fn os_bundle(dir: &Path, chassis: &str) -> Bundle {
         let yaml = format!(
@@ -651,6 +1040,7 @@ mod tests {
             setup_wifi_key: Secret::new("x".into()),
             install_id: Secret::new("0123456789abcdef0123456789abcdef".into()),
             bundles: vec![bundle],
+            kernel: None,
         }
     }
 
@@ -663,6 +1053,7 @@ mod tests {
             cancel: &w.cancel,
             log: &Quiet,
             system_written: false,
+            taken: &[],
         }
     }
 
@@ -721,7 +1112,7 @@ mod tests {
                 .filter_map(|f| match f {
                     Finding::Stop { code, .. } => Some(format!("stop {code}")),
                     Finding::Warn { code, .. } => Some(format!("warn {code}")),
-                    Finding::Info { .. } => None,
+                    Finding::Info { .. } | Finding::Offer { .. } => None,
                 })
                 .collect();
             assert_eq!(codes, [code], "{chassis}");

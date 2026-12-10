@@ -404,6 +404,7 @@ mod tests {
                 Finding::Stop { code, .. } => format!("stop {code}"),
                 Finding::Warn { code, .. } => format!("warn {code}"),
                 Finding::Info { code, .. } => format!("info {code}"),
+                Finding::Offer { code, .. } => format!("offer {code}"),
             })
             .collect()
     }

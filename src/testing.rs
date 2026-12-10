@@ -127,6 +127,7 @@ impl Mower for Fake {
             partition_sectors: 100,
             image,
             sha256: String::new(),
+            also: Vec::new(),
         })
     }
     async fn write(&self, _: (), _: &WritePlan, _: &mut Ctx<'_>) -> Result<()> {
@@ -198,6 +199,7 @@ impl World {
                 setup_wifi_key: Secret::new("x".into()),
                 install_id: Secret::new("0123456789abcdef0123456789abcdef".into()),
                 bundles: vec![],
+                kernel: None,
             },
         }
     }
@@ -207,6 +209,7 @@ impl World {
     }
 
     pub async fn step<M: Mower>(&mut self, driver: &mut Driver<'_, M>) -> Result<Next> {
+        let taken = driver.run.taken.clone();
         let mut ctx = Ctx {
             store: &mut self.store,
             work: &self.work,
@@ -214,7 +217,8 @@ impl World {
             progress: &Quiet,
             cancel: &self.cancel,
             log: &Quiet,
-            system_written: false,
+            system_written: driver.run.wrote || driver.run.writing,
+            taken: &taken,
         };
         driver.step(&mut ctx, &self.base, &self.inputs).await
     }

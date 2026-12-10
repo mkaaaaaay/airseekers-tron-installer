@@ -644,6 +644,8 @@ fn step_id(step: Step) -> &'static str {
         Step::Prepare => "prepare",
         Step::Write => "write",
         Step::FirstStart => "first_start",
+        // Not listed: the page shows them as the end of the first start, with their own texts.
+        Step::KernelProbe | Step::KernelWrite | Step::KernelStart => "kernel",
         Step::Done => "done",
         Step::Stopped => "stopped",
     }
@@ -809,6 +811,21 @@ impl PageOwner {
         (chosen == Some("use")).then(|| wifi_of(&fields))
     }
 
+    fn yes_no(&self, ask: &Ask) -> bool {
+        let answers = vec![
+            Self::answer("no", ask.no, None),
+            Self::answer("yes", ask.yes, None),
+        ];
+        let asked = self.ask(
+            "warn",
+            ask.text.clone(),
+            ask.findings.clone(),
+            answers,
+            None,
+        );
+        asked == Some("yes")
+    }
+
     fn answer(value: &'static str, label: &str, hint: Option<&str>) -> Answer {
         Answer {
             value,
@@ -833,7 +850,15 @@ impl Owner for PageOwner {
         let moved = self.at.replace(Some(step)) != Some(step);
         self.shared.update(|v| {
             v.progress = None;
-            v.can_cancel = !matches!(step, Step::Write | Step::FirstStart | Step::Done);
+            v.can_cancel = !matches!(
+                step,
+                Step::Write
+                    | Step::FirstStart
+                    | Step::KernelProbe
+                    | Step::KernelWrite
+                    | Step::KernelStart
+                    | Step::Done
+            );
             // The text of the step before says nothing about this one.
             if moved {
                 v.detail = None;
@@ -856,20 +881,13 @@ impl Owner for PageOwner {
     }
 
     fn agree(&self, ask: &Ask) -> bool {
-        let answers = vec![
-            Self::answer("no", ask.no, None),
-            Self::answer("yes", ask.yes, None),
-        ];
-        let asked = self.ask(
-            "warn",
-            ask.text.clone(),
-            ask.findings.clone(),
-            answers,
-            None,
-        );
-        let yes = asked == Some("yes");
+        let yes = self.yes_no(ask);
         self.declined.set(!yes);
         yes
+    }
+
+    fn offer(&self, ask: &Ask) -> bool {
+        self.yes_no(ask)
     }
 
     fn back(&self, why: &str, other_wifi: bool) -> Option<Back> {

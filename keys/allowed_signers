@@ -1,4 +1,5 @@
 # Keys whose signature the installer accepts: the keys of the mower's allowed_signers, here also for the base
-# system (mowbite-base), the tables (mowbite-tables) and the bundles of the pack (mowbite-os, -app, -planner).
-mowbite namespaces="mowbite-os,mowbite-app,mowbite-planner,mowbite-base,mowbite-tables,mowbite-index" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ5VWCS3KYxoY42LtO3cAjW91C8j87YSHRLA+wNbL4Dm
-mowbite namespaces="mowbite-os,mowbite-app,mowbite-planner,mowbite-base,mowbite-tables,mowbite-index" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPjcdzv/dIcmjfI0ZRJ/bXo8Z28BVZ/+yUMpJF9Mwm2z
+# system (mowbite-base), the tables (mowbite-tables), the bundles of the pack (mowbite-os, -app, -planner) and the
+# kernel package (mowbite-kernel, only here: the mower takes no kernel).
+mowbite namespaces="mowbite-os,mowbite-app,mowbite-planner,mowbite-base,mowbite-tables,mowbite-index,mowbite-kernel" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ5VWCS3KYxoY42LtO3cAjW91C8j87YSHRLA+wNbL4Dm
+mowbite namespaces="mowbite-os,mowbite-app,mowbite-planner,mowbite-base,mowbite-tables,mowbite-index,mowbite-kernel" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPjcdzv/dIcmjfI0ZRJ/bXo8Z28BVZ/+yUMpJF9Mwm2z

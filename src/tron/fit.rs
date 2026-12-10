@@ -2,6 +2,7 @@
 //! The input comes from the owner's device, so every offset is checked before use.
 
 use anyhow::{Context, Result, bail, ensure};
+use sha2::Digest;
 use std::ops::Range;
 
 const FDT_MAGIC: u32 = 0xd00d_feed;
@@ -117,6 +118,8 @@ pub struct Boot {
     pub bootargs: String,
     /// A signature node with a value anywhere in the FIT: the loader may refuse an image it did not sign.
     pub signed: bool,
+    /// sha256 of the device tree image of the default configuration: the board the kernel was built for.
+    pub fdt_sha256: Option<String>,
 }
 
 fn image_data<'a>(part: &'a [u8], fit: &Fdt<'a>, node: &str) -> Result<&'a [u8]> {
@@ -178,13 +181,18 @@ pub fn read_boot(part: &[u8]) -> Result<Boot> {
         .to_string();
     ensure!(!kernel_release.is_empty(), "empty kernel version");
 
-    let bootargs = match fit.text(&conf, "fdt") {
-        Some(fdt) => Fdt::parse(image_data(part, &fit, &format!("images/{fdt}"))?)
+    let fdt = match fit.text(&conf, "fdt") {
+        Some(fdt) => Some(image_data(part, &fit, &format!("images/{fdt}"))?),
+        None => None,
+    };
+    let bootargs = match fdt {
+        Some(data) => Fdt::parse(data)
             .context("device tree in the FIT")?
             .text("chosen", "bootargs")
             .unwrap_or_default(),
         None => String::new(),
     };
+    let fdt_sha256 = fdt.map(|data| crate::store::hex(&sha2::Sha256::digest(data)));
 
     let signed = fit.nodes().any(|n| {
         n.rsplit('/')
@@ -197,6 +205,7 @@ pub fn read_boot(part: &[u8]) -> Result<Boot> {
         kernel_banner: banner,
         bootargs,
         signed,
+        fdt_sha256,
     })
 }
 
@@ -327,6 +336,13 @@ pub(crate) mod tests {
             "console=ttyFIQ0 root=PARTUUID=614e0000-0000 rw rootwait"
         );
         assert!(!b.signed);
+        let mut args = b"console=ttyFIQ0 root=PARTUUID=614e0000-0000 rw rootwait".to_vec();
+        args.push(0);
+        let dtb = fdt(&[("chosen", "bootargs", &args)]);
+        assert_eq!(
+            b.fdt_sha256.unwrap(),
+            crate::store::hex(&sha2::Sha256::digest(&dtb))
+        );
     }
 
     #[test]

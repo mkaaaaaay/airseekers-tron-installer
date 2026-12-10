@@ -5,7 +5,7 @@
 
 use crate::secret::Secret;
 use crate::text::FirstStart;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -65,6 +65,117 @@ pub fn judge(answer: &Value, proof: &str) -> Result<Option<String>> {
             )),
             _ => bail!("unexpected answer of host.confirm_start: {result}"),
         };
+    }
+    let Some(error) = answer.get("error") else {
+        bail!("an answer without result or error");
+    };
+    let data = error.get("data").unwrap_or(&Value::Null);
+    let reason = data
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or("UNKNOWN");
+    let message = data
+        .get("message")
+        .or_else(|| error.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Ok(Some(format!("{reason}: {message}")))
+}
+
+/// What a mower tells of its kernel in host.confirm_start, proven under the install id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KernelSeen {
+    pub release: String,
+    /// The MowBite kernel runs, not the vendor's.
+    pub own: bool,
+    /// Checks the mower reports missing, and the watchdog unless it reports it ok.
+    pub failed: Vec<String>,
+}
+
+impl KernelSeen {
+    pub fn passed(&self) -> bool {
+        self.own && self.failed.is_empty()
+    }
+}
+
+/// JSON with the keys of every object sorted and no spaces, as the mower proves it; ASCII only, so both sides
+/// write every character the same way.
+fn canonical(v: &Value) -> Result<String> {
+    Ok(match v {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut parts = Vec::new();
+            for k in keys {
+                parts.push(format!(
+                    "{}:{}",
+                    serde_json::to_string(k)?,
+                    canonical(&map[k])?
+                ));
+            }
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(items) => {
+            let parts: Result<Vec<String>> = items.iter().map(canonical).collect();
+            format!("[{}]", parts?.join(","))
+        }
+        other => serde_json::to_string(other)?,
+    })
+    .and_then(|text: String| {
+        ensure!(
+            text.is_ascii(),
+            "the kernel report has characters outside ASCII"
+        );
+        Ok(text)
+    })
+}
+
+/// The kernel report of a confirm_start answer that judge() accepted: kernel_proof is the HMAC under the install
+/// id of the challenge, ":" and the canonical JSON of {kernel, checks}, so nobody can swap the report beside a
+/// genuine proof.
+pub fn judge_kernel(answer: &Value, key: &[u8], challenge: &str) -> Result<KernelSeen> {
+    let result = answer.get("result").context("no result")?;
+    let kernel = result.get("kernel").context("the mower tells no kernel")?;
+    let checks = result.get("checks").context("the mower tells no checks")?;
+    let report = canonical(&json!({"kernel": kernel, "checks": checks}))?;
+    let want = hmac_sha256(key, format!("{challenge}:{report}").as_bytes());
+    ensure!(
+        result.get("kernel_proof").and_then(Value::as_str) == Some(want.as_str()),
+        "the kernel report is not proven by this mower"
+    );
+    let release = kernel
+        .get("release")
+        .and_then(Value::as_str)
+        .context("kernel without release")?
+        .to_owned();
+    let own = match kernel.get("kind").and_then(Value::as_str) {
+        Some("mowbite") => true,
+        Some("vendor") => false,
+        other => bail!("kernel kind {other:?}"),
+    };
+    let checks = checks.as_object().context("checks is no object")?;
+    let mut failed: Vec<String> = checks
+        .iter()
+        .filter(|(_, v)| v.as_str() == Some("missing"))
+        .map(|(k, _)| k.clone())
+        .collect();
+    if checks.get("watchdog").and_then(Value::as_str) != Some("ok")
+        && !failed.iter().any(|k| k == "watchdog")
+    {
+        failed.push("watchdog".into());
+    }
+    failed.sort();
+    Ok(KernelSeen {
+        release,
+        own,
+        failed,
+    })
+}
+
+/// Ok(None) when the mower took the call, Ok(Some(reason: message)) when it refused it.
+pub fn judge_request(answer: &Value) -> Result<Option<String>> {
+    if answer.get("result").is_some() {
+        return Ok(None);
     }
     let Some(error) = answer.get("error") else {
         bail!("an answer without result or error");
@@ -227,11 +338,18 @@ impl Confirm {
     }
 
     async fn ask(&self, addr: IpAddr, port: u16) -> Result<Option<String>> {
+        Ok(self.ask_kernel(addr, port).await?.err())
+    }
+
+    /// confirm_start; with the proof right, the kernel report as far as it is proven too.
+    async fn ask_kernel(
+        &self,
+        addr: IpAddr,
+        port: u16,
+    ) -> Result<std::result::Result<Result<KernelSeen>, String>> {
         let challenge = crate::secret::random_hex(32)?;
-        let proof = hmac_sha256(
-            self.install_id.borrow().expose().as_bytes(),
-            challenge.as_bytes(),
-        );
+        let key = self.install_id.borrow().expose().as_bytes().to_vec();
+        let proof = hmac_sha256(&key, challenge.as_bytes());
         let answer = call(
             addr,
             port,
@@ -239,7 +357,10 @@ impl Confirm {
             json!({"challenge": challenge}),
         )
         .await?;
-        judge(&answer, &proof)
+        Ok(match judge(&answer, &proof)? {
+            Some(why) => Err(why),
+            None => Ok(judge_kernel(&answer, &key, &challenge)),
+        })
     }
 
     /// Where the mower may be: announced under its name, known to the resolver of the system, given by the owner,
@@ -302,6 +423,43 @@ impl FirstStart for Confirm {
     fn also_at(&self, addr: IpAddr) {
         self.given.set(Some(addr));
         self.at.borrow_mut().clear();
+    }
+
+    async fn kernel(&self) -> Result<std::result::Result<KernelSeen, String>> {
+        if self.at.borrow().is_empty() {
+            let found = self.candidates().await?;
+            *self.at.borrow_mut() = found;
+        }
+        let candidates = self.at.borrow().clone();
+        let mut last = format!("{} not seen on the network yet", self.name.borrow());
+        for (addr, port) in candidates {
+            if !reachable(addr, port).await {
+                continue;
+            }
+            match self.ask_kernel(addr, port).await {
+                Ok(answer) => {
+                    *self.at.borrow_mut() = vec![(addr, port)];
+                    self.reached.set(Some(addr));
+                    return Ok(match answer {
+                        Ok(seen) => seen.map_err(|e| format!("{e:#}")),
+                        Err(why) => Err(why),
+                    });
+                }
+                Err(e) => last = format!("{addr}: {e:#}"),
+            }
+        }
+        self.at.borrow_mut().clear();
+        self.reached.set(None);
+        Ok(Err(last))
+    }
+
+    async fn request(&self, method: &str) -> Result<Option<String>> {
+        let (addr, port) = *self
+            .at
+            .borrow()
+            .first()
+            .context("the mower was not reached on the network")?;
+        judge_request(&call(addr, port, method, json!({})).await?)
     }
 }
 
@@ -368,5 +526,38 @@ mod tests {
             ),
             "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
         );
+    }
+
+    /// The proof as the mower makes it: json.dumps(sort_keys=True, separators=(",", ":")).
+    #[test]
+    fn the_kernel_report_counts_only_with_its_proof() {
+        let key = b"0123456789abcdef0123456789abcdef";
+        let mut answer = json!({"id": "1", "result": {
+            "trial": false,
+            "proof": "ab",
+            "kernel": {"release": "6.12.69-10-mowbite", "kind": "mowbite"},
+            "checks": {"wlan": "ok", "mcu": "ok", "cameras": "ok", "npu": "unknown", "modem": "missing",
+                       "watchdog": "ok"},
+            "kernel_proof": "71dae8b1f2470e4fd4d2d7dff1848b5cee1340ab2fb688689d67257bf746ff7d",
+        }});
+        let seen = judge_kernel(&answer, key, "c1").unwrap();
+        assert_eq!(seen.release, "6.12.69-10-mowbite");
+        assert!(seen.own);
+        assert_eq!(seen.failed, ["modem"]);
+        assert!(!seen.passed());
+        // Another challenge, or a report changed beside the proof, is refused.
+        assert!(judge_kernel(&answer, key, "c2").is_err());
+        answer["result"]["checks"]["modem"] = json!("ok");
+        assert!(judge_kernel(&answer, key, "c1").is_err());
+        // A watchdog that is not ok fails the trial, even as unknown.
+        let checks = json!({"wlan": "ok", "watchdog": "unknown"});
+        let kernel = json!({"release": "5.10.209", "kind": "vendor"});
+        let report = canonical(&json!({"kernel": kernel, "checks": checks})).unwrap();
+        let answer = json!({"result": {"kernel": kernel, "checks": checks,
+            "kernel_proof": hmac_sha256(key, format!("c1:{report}").as_bytes())}});
+        let seen = judge_kernel(&answer, key, "c1").unwrap();
+        assert!(!seen.own);
+        assert_eq!(seen.failed, ["watchdog"]);
+        assert!(canonical(&json!({"release": "ä"})).is_err());
     }
 }

@@ -2,6 +2,7 @@
 //! access point and the signed bundles for the update inbox. Paths are relative to / on the Tron.
 
 use super::checks::Known;
+use super::kernel::Kernel;
 use super::pack::Archive;
 use super::rootfs;
 use crate::mower::Inputs;
@@ -67,9 +68,19 @@ fn hostname(name: &str) -> Result<String> {
     Ok(format!("{name}\n"))
 }
 
-/// The archive for one Tron. `vendor` is its saved rootfs, `mtime` the time stamp of every entry.
-pub fn build(vendor: &Ext4, known: &Known, inputs: &Inputs, mtime: u64) -> Result<Vec<u8>> {
+/// The archive for one Tron. `vendor` is its saved rootfs, `mtime` the time stamp of every entry, `kernel` the
+/// MowBite kernel whose modules come along when the owner took it.
+pub fn build(
+    vendor: &Ext4,
+    known: &Known,
+    inputs: &Inputs,
+    kernel: Option<&Kernel>,
+    mtime: u64,
+) -> Result<Vec<u8>> {
     let mut a = Archive::new(mtime);
+    if let Some(k) = kernel {
+        k.add_modules(&mut a)?;
+    }
     let parts = known.parts();
     for part in &known.required {
         a.vendor_part(vendor, &rootfs::take(vendor, part, &parts)?)?;
@@ -147,6 +158,7 @@ mod tests {
                 path: bundle,
                 sha256: String::new(),
             }],
+            kernel: None,
         }
     }
 
@@ -164,7 +176,7 @@ mod tests {
             optional: vec!["/etc/iqfiles".into(), "/not/there".into()],
             vendor_versions: vec![],
         };
-        let archive = build(&fs, &known, &inputs(dir.path()), 0).unwrap();
+        let archive = build(&fs, &known, &inputs(dir.path()), None, 0).unwrap();
         let tar = dir.path().join("a.tar");
         std::fs::write(&tar, &archive).unwrap();
         let out = dir.path().join("out");
@@ -236,7 +248,7 @@ mod tests {
             optional: vec!["/etc/iqfiles".into()],
             vendor_versions: vec![],
         };
-        let archive = build(&fs, &known, &inputs(dir.path()), 0).unwrap();
+        let archive = build(&fs, &known, &inputs(dir.path()), None, 0).unwrap();
         assert!(
             !archive
                 .windows(b"etc/iqfiles".len())

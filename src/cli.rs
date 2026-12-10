@@ -219,6 +219,36 @@ pub fn bundles(release: &Path, signers: &Signers) -> Result<Vec<Bundle>> {
     Ok(out)
 }
 
+/// The kernel package of the release folder, if it has one, checked against the key for kernels: no key of the
+/// bundles takes it, and its key takes no bundle.
+pub fn kernel_package(release: &Path, signers: &Signers) -> Result<Option<Bundle>> {
+    let found: Vec<PathBuf> = std::fs::read_dir(release)
+        .with_context(|| release.display().to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("mowbite-kernel-") && n.ends_with(".tar.gz"))
+        })
+        .collect();
+    let path = match found.as_slice() {
+        [] => return Ok(None),
+        [one] => one.clone(),
+        _ => bail!(
+            "the release folder has {} kernel packages, at most one goes",
+            found.len()
+        ),
+    };
+    let data = std::fs::read(&path).with_context(|| path.display().to_string())?;
+    signers
+        .verify(&data, &signature(&path)?, "mowbite-kernel")
+        .with_context(|| path.display().to_string())?;
+    Ok(Some(Bundle {
+        sha256: crate::store::hex(&sha2::Sha256::digest(&data)),
+        path,
+    }))
+}
+
 fn random(len: usize) -> Result<String> {
     let mut out = String::with_capacity(len);
     let mut byte = [0u8; 1];
@@ -350,6 +380,7 @@ pub fn prepare<M: Mower>(
             }
             let mut inputs = Inputs {
                 bundles,
+                kernel: kernel_package(&args.release, signers)?,
                 ..Inputs::none()
             };
             if args.goal == Goal::Install {
@@ -703,5 +734,50 @@ mod tests {
         std::fs::write(release.join("mowbite-app-abc.tar.gz.sig"), sig).unwrap();
         std::fs::write(release.join("mowbite-os-def.tar.gz"), b"x").unwrap();
         assert!(bundles(&release, &signers).is_err());
+    }
+
+    #[test]
+    fn a_kernel_package_needs_the_kernel_key_and_that_key_takes_no_bundle() {
+        use crate::testing::signed;
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        let release = dir.path().join("release");
+        std::fs::create_dir(&release).unwrap();
+        let name = release.join("mowbite-kernel-6.12.69-10-mowbite.tar.gz");
+        std::fs::write(&name, b"kernel").unwrap();
+        let sig = |ns: &str| signed(&keys, "k", b"kernel", ns);
+        let Some((public, as_kernel)) = sig("mowbite-kernel") else {
+            return;
+        };
+        let both = Signers::parse(&format!(
+            "mowbite namespaces=\"mowbite-os,mowbite-kernel\" {public}\n"
+        ))
+        .unwrap();
+        let bundles_only = Signers::parse(&format!(
+            "mowbite namespaces=\"mowbite-os,mowbite-host\" {public}\n"
+        ))
+        .unwrap();
+        let sig_path = release.join("mowbite-kernel-6.12.69-10-mowbite.tar.gz.sig");
+        std::fs::write(&sig_path, &as_kernel).unwrap();
+        let found = kernel_package(&release, &both).unwrap().unwrap();
+        assert_eq!(found.path, name);
+        // The key without the kernel namespace takes no kernel.
+        assert!(kernel_package(&release, &bundles_only).is_err());
+        // Signed as an OS or host bundle, it is no kernel.
+        for ns in ["mowbite-os", "mowbite-host"] {
+            std::fs::write(&sig_path, sig(ns).unwrap().1).unwrap();
+            assert!(kernel_package(&release, &both).is_err(), "{ns}");
+        }
+        // A kernel signature makes no OS bundle.
+        let os = b"os bundle";
+        let (_, kernel_sig) = signed(&keys, "k", os, "mowbite-kernel").unwrap();
+        assert!(both.verify(os, &kernel_sig, "mowbite-os").is_err());
+        // Without a package the release has no kernel; two are refused.
+        std::fs::remove_file(&name).unwrap();
+        assert!(kernel_package(&release, &both).unwrap().is_none());
+        std::fs::write(release.join("mowbite-kernel-a.tar.gz"), b"a").unwrap();
+        std::fs::write(release.join("mowbite-kernel-b.tar.gz"), b"b").unwrap();
+        assert!(kernel_package(&release, &both).is_err());
     }
 }

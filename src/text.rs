@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 const LOOK: Duration = Duration::from_secs(2);
 /// Longer than the trial period of the mower (10 min after its start, then back into USB mode) with its boot.
 const NETWORK_WAIT: Duration = Duration::from_secs(20 * 60);
+/// A trial start that has not answered after this hung before the watchdog of the new kernel runs: the owner switches
+/// the mower off and on, which starts the old kernel.
+const KERNEL_HANG: Duration = Duration::from_secs(5 * 60);
 /// A mower in its Wi-Fi answers within a minute of its restart (measured on a Tron). After this the owner hears what
 /// to check, and of the setup Wi-Fi the mower opens 3 min after a start without its Wi-Fi.
 const NOT_FOUND_HINT: Duration = Duration::from_secs(2 * 60);
@@ -84,6 +87,10 @@ pub trait Owner {
     }
     /// true only on an explicit yes.
     fn agree(&self, ask: &Ask) -> bool;
+    /// A part on offer: true only on an explicit yes; a no leaves it out and the run goes on.
+    fn offer(&self, ask: &Ask) -> bool {
+        self.agree(ask)
+    }
     /// why: what did not end or start. None when no answer can come; other_wifi: writing again with another Wi-Fi
     /// is on offer.
     fn back(&self, why: &str, other_wifi: bool) -> Option<Back>;
@@ -150,6 +157,14 @@ pub trait FirstStart {
     }
     /// An address the owner read off the router, asked beside what the search finds.
     fn also_at(&self, _addr: IpAddr) {}
+    /// The kernel the mower runs, proven by it; Ok(Err(why)) while it does not answer so.
+    async fn kernel(&self) -> Result<std::result::Result<crate::net::KernelSeen, String>> {
+        Ok(Err("this frame asks no kernel".into()))
+    }
+    /// Calls method on the mower reached last: Ok(None) taken, Ok(Some(why)) refused.
+    async fn request(&self, _method: &str) -> Result<Option<String>> {
+        anyhow::bail!("this frame calls nothing on the mower")
+    }
 }
 
 pub struct Terminal;
@@ -770,6 +785,76 @@ const FRAME: &[(&str, &str, &str)] = &[
     ("frame.stop", "Stopp", "Stop"),
     ("frame.warn", "Achtung", "Warning"),
     ("frame.note", "Hinweis", "Note"),
+    ("frame.offer", "Angebot", "Offer"),
+    ("frame.answer_take", "Ja, mitnehmen", "Yes, take it"),
+    ("frame.answer_leave", "Nein, weglassen", "No, leave it out"),
+    (
+        "frame.kernel_probe",
+        "Der Mäher startet jetzt einmal zur Probe mit dem neuen Kern. Das dauert etwa eine Minute.",
+        "The mower now starts once on trial with the new kernel. This takes about a minute.",
+    ),
+    (
+        "frame.kernel_refused",
+        "Der Mäher hat den Probestart abgelehnt ({why}). Ist der Login eingeschaltet, starte den Probestart in der \
+         App oder schalte den Login kurz aus. Der Hersteller-Kern bleibt, MowBite OS läuft damit.",
+        "The mower refused the trial start ({why}). If the login is on, start the trial in the app or switch the \
+         login off for a moment. The vendor kernel stays, MowBite OS runs with it.",
+    ),
+    (
+        "frame.kernel_hang",
+        "Der Mäher meldet sich nicht. Halte die Ein-Taste lang, bis er aus ist, und schalte ihn wieder ein: er \
+         startet dann mit dem Hersteller-Kern.",
+        "The mower does not answer. Hold the power button until it is off and switch it on again: it then starts \
+         with the vendor kernel.",
+    ),
+    (
+        "frame.kernel_fell_back",
+        "Der Mäher kam mit dem Hersteller-Kern zurück: der neue Kern lief nicht. Der Hersteller-Kern bleibt.",
+        "The mower came back with the vendor kernel: the new kernel did not run. The vendor kernel stays.",
+    ),
+    (
+        "frame.kernel_checks_failed",
+        "Der neue Kern lief, aber es fehlt: {failed}. Der Hersteller-Kern bleibt; bitte melde das.",
+        "The new kernel ran, but this is missing: {failed}. The vendor kernel stays; please report it.",
+    ),
+    (
+        "frame.kernel_not_back",
+        "Der Mäher meldet sich nicht mehr. Schalte ihn aus und wieder ein und starte den Installer erneut mit \
+         demselben Ordner.",
+        "The mower does not answer any more. Switch it off and on and start the installer again with the same \
+         folder.",
+    ),
+    (
+        "frame.kernel_usb",
+        "Der Probestart hat geklappt. Der Mäher geht jetzt in den USB-Modus, damit der neue Kern fest eingespielt \
+         wird. Das Kabel bleibt stecken.",
+        "The trial start passed. The mower now goes into USB mode for the new kernel to be written for good. Leave \
+         the cable in.",
+    ),
+    (
+        "frame.kernel_usb_refused",
+        "Der Mäher geht nicht in den USB-Modus ({why}). Er läuft weiter mit dem Hersteller-Kern; starte den \
+         Installer später erneut mit demselben Ordner.",
+        "The mower does not go into USB mode ({why}). It runs on with the vendor kernel; start the installer again \
+         later with the same folder.",
+    ),
+    (
+        "frame.kernel_usb_wait",
+        "Der Mäher ist noch nicht im USB-Modus. Steckt das Kabel noch?",
+        "The mower is not in USB mode yet. Is the cable still in?",
+    ),
+    (
+        "frame.kernel_start",
+        "Der neue Kern ist eingespielt und geprüft. Der Mäher startet damit.",
+        "The new kernel is written and checked. The mower starts with it.",
+    ),
+    (
+        "frame.kernel_kept",
+        "Der Mäher läuft mit dem Hersteller-Kern. Was nur mit dem neuen Kern geht, zeigt die App als nicht \
+         verfügbar.",
+        "The mower runs with the vendor kernel. What works only with the new kernel the app shows as not \
+         available.",
+    ),
 ];
 
 /// The text of a step of the frame or of the mower module.
@@ -826,6 +911,7 @@ fn lines(texts: &[(&str, &str, &str)], findings: &[Finding]) -> Vec<String> {
                 Finding::Stop { code, details } => ("frame.stop", code, details),
                 Finding::Warn { code, details } => ("frame.warn", code, details),
                 Finding::Info { code, details } => ("frame.note", code, details),
+                Finding::Offer { code, details } => ("frame.offer", code, details),
             };
             let text = text_of(texts, code);
             if details.is_empty() {
@@ -895,6 +981,9 @@ pub async fn run<M: Mower, F: FirstStart>(
     };
     let log = FileLog::new(store);
     let mut waiting_since: Option<Instant> = None;
+    // The kernel step asked the mower into USB mode once, and since when it waits for it.
+    let mut asked_usb = false;
+    let mut usb_since: Option<Instant> = None;
     // Where the mower answered its first start.
     let mut found: Option<IpAddr> = None;
     let leave = |driver: &mut Driver<'_, M>, owner: &dyn Owner| -> Result<bool> {
@@ -908,6 +997,7 @@ pub async fn run<M: Mower, F: FirstStart>(
             return leave(&mut driver, owner);
         }
         let was = driver.run.step;
+        let taken = driver.run.taken.clone();
         let result = {
             let mut ctx = Ctx {
                 store,
@@ -917,6 +1007,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                 cancel,
                 log: &log,
                 system_written: driver.run.wrote || driver.run.writing,
+                taken: &taken,
             };
             owner.at(driver.run.step);
             driver.step(&mut ctx, base, inputs).await
@@ -1004,7 +1095,135 @@ pub async fn run<M: Mower, F: FirstStart>(
                 }) {
                     return leave(&mut driver, owner);
                 }
-                driver.agree()?;
+                // Each offer on its own, with its own text: no answer leaves it out.
+                let mut taken = Vec::new();
+                for finding in &findings {
+                    if let Finding::Offer { code, details } = finding {
+                        let what = text_of(texts, code);
+                        let ask_code = format!("{code}_ask");
+                        let ask = text_of(texts, &ask_code);
+                        if owner.offer(&Ask {
+                            findings: vec![if details.is_empty() {
+                                what.to_owned()
+                            } else {
+                                format!("{what} ({details})")
+                            }],
+                            text: ask.to_owned(),
+                            yes: word("frame.answer_take"),
+                            no: word("frame.answer_leave"),
+                        }) {
+                            log.info("offer_taken", code);
+                            taken.push(code.clone());
+                        }
+                    }
+                }
+                driver.agree_taking(taken)?;
+            }
+            Next::KernelProbe => {
+                owner.waits(word("frame.kernel_probe"));
+                if let Some(why) = first.request("host.kernel_probe").await? {
+                    log.info("kernel_probe_refused", &why);
+                    owner.say(&word("frame.kernel_refused").replace("{why}", &why));
+                    driver.kernel_probed(false)?;
+                    continue;
+                }
+                log.info("kernel_probe", "asked");
+                let since = tokio::time::Instant::now();
+                let mut gone = false;
+                let mut hinted = false;
+                let passed = loop {
+                    match first.kernel().await? {
+                        Ok(seen) if gone => {
+                            log.info(
+                                "kernel_probe_seen",
+                                &format!(
+                                    "{} own {} failed {:?}",
+                                    seen.release, seen.own, seen.failed
+                                ),
+                            );
+                            if !seen.passed() {
+                                owner.say(
+                                    &word(if seen.own {
+                                        "frame.kernel_checks_failed"
+                                    } else {
+                                        "frame.kernel_fell_back"
+                                    })
+                                    .replace("{failed}", &seen.failed.join(", ")),
+                                );
+                            }
+                            break seen.passed();
+                        }
+                        // Still the start before the trial: it restarts a few seconds after its answer.
+                        Ok(_) => {}
+                        Err(why) => {
+                            gone = true;
+                            log.info("kernel_probe_wait", &why);
+                        }
+                    }
+                    let waited = since.elapsed();
+                    if waited >= KERNEL_HANG && !hinted {
+                        owner.say(word("frame.kernel_hang"));
+                        hinted = true;
+                    }
+                    if waited >= NETWORK_WAIT {
+                        owner.end(false, word("frame.kernel_not_back"), &[]);
+                        return Ok(false);
+                    }
+                    tokio::time::sleep(LOOK).await;
+                };
+                driver.kernel_probed(passed)?;
+            }
+            Next::UsbMode => {
+                if !asked_usb {
+                    owner.waits(word("frame.kernel_usb"));
+                    if let Some(why) = first.request("host.usb_mode").await? {
+                        log.info("usb_mode_refused", &why);
+                        owner.end(
+                            false,
+                            &word("frame.kernel_usb_refused").replace("{why}", &why),
+                            &[],
+                        );
+                        return Ok(false);
+                    }
+                    asked_usb = true;
+                    usb_since = Some(Instant::now());
+                }
+                if usb_since.is_some_and(|t| t.elapsed() >= NOT_FOUND_HINT) {
+                    owner.say(word("frame.kernel_usb_wait"));
+                    usb_since = None;
+                }
+                tokio::time::sleep(LOOK).await;
+            }
+            Next::KernelNetwork => {
+                owner.waits(word("frame.kernel_start"));
+                let since = tokio::time::Instant::now();
+                loop {
+                    match first.kernel().await? {
+                        Ok(seen) => {
+                            log.info(
+                                "kernel_start_seen",
+                                &format!(
+                                    "{} own {} failed {:?}",
+                                    seen.release, seen.own, seen.failed
+                                ),
+                            );
+                            if !seen.passed() {
+                                owner.say(
+                                    &word("frame.kernel_checks_failed")
+                                        .replace("{failed}", &seen.failed.join(", ")),
+                                );
+                            }
+                            break;
+                        }
+                        Err(why) => log.info("kernel_start_wait", &why),
+                    }
+                    if since.elapsed() >= NETWORK_WAIT {
+                        owner.end(false, word("frame.kernel_not_back"), &[]);
+                        return Ok(false);
+                    }
+                    tokio::time::sleep(LOOK).await;
+                }
+                driver.kernel_started()?;
             }
             Next::WriteOrBack => {
                 let goal = driver.run.goal;
@@ -1167,6 +1386,9 @@ pub async fn run<M: Mower, F: FirstStart>(
                         word("frame.done_install").to_owned()
                     }
                 };
+                if driver.run.kernel_kept {
+                    more.push(word("frame.kernel_kept").to_owned());
+                }
                 more.extend(later(texts, mower.after(goal)));
                 owner.end(true, &text, &more);
                 return Ok(true);

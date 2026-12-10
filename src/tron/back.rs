@@ -1,5 +1,5 @@
-//! Back to the vendor system: prove that the backup belongs to this flash, then write the saved rootfs partition
-//! into the rootfs window. misc is left out of the proof because the loader writes it on restarts.
+//! Back to the vendor system: prove that the backup belongs to this flash, then write the saved partitions this
+//! folder changed back into their windows. misc is left out of the proof because the loader writes it on restarts.
 
 use super::backup::{Area, areas, file_name, open_raw, raw_sha256, read_area};
 use crate::disk::Disk;
@@ -7,8 +7,11 @@ use crate::mower::{Backup, Cancel, Part, Progress, WritePlan};
 use crate::store::Store;
 use anyhow::{Context, Result, ensure};
 
-/// Areas MowBite OS never writes; their sha256 ties a backup to one device.
+/// Areas MowBite OS itself never writes; their sha256 ties a backup to one device. The installer writes boot and
+/// recovery when the owner takes the MowBite kernel.
 pub const FINGERPRINT: [&str; 4] = ["flash-start", "uboot", "boot", "recovery"];
+/// What the installer may have written on top of the system: left out of the proof once it wrote there.
+pub const KERNEL_AREAS: [&str; 2] = ["boot", "recovery"];
 
 /// The fingerprint of a finished backup: (area, sha256) from its file list.
 pub fn fingerprint(files: &[(String, String)]) -> Result<Vec<(String, String)>> {
@@ -25,18 +28,24 @@ pub fn fingerprint(files: &[(String, String)]) -> Result<Vec<(String, String)>> 
         .collect()
 }
 
-/// Reads the fingerprint areas from the device and compares them and the partition table with the backup.
+/// Reads the fingerprint areas but `skip` from the device and compares them and the partition table with the
+/// backup.
 pub async fn belongs_here<D: Disk>(
     disk: &mut D,
     table_now: &[Part],
     backup: &Backup,
+    skip: &[&str],
 ) -> Result<()> {
     ensure!(
         table_now == backup.table,
         "the partition table differs from the one in the backup"
     );
     let all = areas(table_now, disk.sectors())?;
-    for (name, want) in &backup.fingerprint {
+    for (name, want) in backup
+        .fingerprint
+        .iter()
+        .filter(|(n, _)| !skip.contains(&n.as_str()))
+    {
         let area: &Area = all
             .iter()
             .find(|a| a.name == *name)
@@ -50,19 +59,20 @@ pub async fn belongs_here<D: Disk>(
     Ok(())
 }
 
-/// The plan that writes the saved rootfs back and its unpacked bytes; the file is checked against SHA256SUMS and
-/// its raw sha256 against the backup before anything is written.
+/// The plan that writes the saved partition `name` back and its unpacked bytes; the file is checked against
+/// SHA256SUMS and its raw sha256 against the backup before anything is written.
 pub fn plan(
     store: &Store,
     backup: &Backup,
+    name: &str,
     progress: &dyn Progress,
 ) -> Result<(WritePlan, impl std::io::Read + use<>)> {
     let part = backup
         .table
         .iter()
-        .find(|p| p.name == "rootfs")
-        .context("the backup has no rootfs partition")?;
-    let file = file_name("rootfs");
+        .find(|p| p.name == name)
+        .with_context(|| format!("the backup has no {name} partition"))?;
+    let file = file_name(name);
     let (_, sha256) = backup
         .files
         .iter()
@@ -86,6 +96,7 @@ pub fn plan(
         partition_sectors: sectors,
         image: store.path(&file)?,
         sha256: sha256.clone(),
+        also: Vec::new(),
     };
     Ok((plan, open_raw(store, &file)?))
 }
@@ -146,9 +157,9 @@ mod tests {
         std::fs::write(&flash, &changed).unwrap();
 
         let mut disk = FileDisk::open(&flash, vec![]).unwrap();
-        belongs_here(&mut disk, &table(), &b).await.unwrap();
-        let (plan, mut src) = plan(&store, &b, &Quiet).unwrap();
-        write_and_verify(disk, &mut src, &plan, &Cancel::default(), &Quiet)
+        belongs_here(&mut disk, &table(), &b, &[]).await.unwrap();
+        let (plan, mut src) = plan(&store, &b, "rootfs", &Quiet).unwrap();
+        write_and_verify(disk, &table(), &mut src, &plan, &Cancel::default(), &Quiet)
             .await
             .unwrap();
         let after = std::fs::read(&flash).unwrap();
@@ -168,14 +179,20 @@ mod tests {
         other[45 * 512] = 8;
         std::fs::write(&flash, &other).unwrap();
         let mut disk = FileDisk::open(&flash, vec![]).unwrap();
-        let err = belongs_here(&mut disk, &table(), &b).await.unwrap_err();
+        let err = belongs_here(&mut disk, &table(), &b, &[])
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("boot differs"), "{err}");
+        // A folder that wrote the kernel leaves boot and recovery out of the proof.
+        belongs_here(&mut disk, &table(), &b, &KERNEL_AREAS)
+            .await
+            .unwrap();
         let mut t = table();
         t[4].last_sector = 198;
-        assert!(belongs_here(&mut disk, &t, &b).await.is_err());
+        assert!(belongs_here(&mut disk, &t, &b, &[]).await.is_err());
 
         std::fs::write(store.path("rootfs.img.zst").unwrap(), vec![0u8; 120 * 512]).unwrap();
-        let Err(err) = plan(&store, &b, &Quiet) else {
+        let Err(err) = plan(&store, &b, "rootfs", &Quiet) else {
             panic!("a changed backup file passed");
         };
         assert!(

@@ -57,6 +57,8 @@ pub struct Ctx<'a> {
     pub log: &'a dyn Log,
     /// This backup folder wrote the system partition of the device: it differs from the backup on purpose.
     pub system_written: bool,
+    /// Codes of the offers the owner took.
+    pub taken: &'a [String],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,12 +110,14 @@ pub struct Backup {
     pub fingerprint: Vec<(String, String)>,
 }
 
-/// Stop ends the run before anything is written; Warn needs the owner to agree. code is also the text key.
+/// Stop ends the run before anything is written; Warn needs the owner to agree; Offer is a part the owner may take
+/// on top, asked for on its own with the text "<code>_ask" and left out unless taken. code is also the text key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Finding {
     Stop { code: String, details: String },
     Warn { code: String, details: String },
     Info { code: String, details: String },
+    Offer { code: String, details: String },
 }
 
 /// What will be written; made only by prepare(), kept by the frame and shown before write().
@@ -128,6 +132,9 @@ pub struct WritePlan {
     pub image: PathBuf,
     /// Of the prepared image; the read back is compared with it.
     pub sha256: String,
+    /// Further areas written in the same step, each from the start of its partition, which may be longer.
+    #[serde(default)]
+    pub also: Vec<WritePlan>,
 }
 
 impl WritePlan {
@@ -203,6 +210,8 @@ pub struct Inputs {
     pub install_id: Secret<String>,
     /// Signed bundles (os, app, planner) and their .sig files for the inbox.
     pub bundles: Vec<Bundle>,
+    /// A signed kernel package of the release, for a mower that can take it.
+    pub kernel: Option<Bundle>,
 }
 
 impl Inputs {
@@ -218,6 +227,7 @@ impl Inputs {
             setup_wifi_key: Secret::new(String::new()),
             install_id: Secret::new(String::new()),
             bundles: Vec::new(),
+            kernel: None,
         }
     }
 }
@@ -231,7 +241,7 @@ pub struct Bundle {
 impl Inputs {
     /// The bundles are still the bytes whose signatures were checked at the start.
     pub fn unchanged(&self) -> Result<()> {
-        for b in &self.bundles {
+        for b in self.bundles.iter().chain(&self.kernel) {
             anyhow::ensure!(
                 crate::store::sha256_file(&b.path)? == b.sha256,
                 "{} changed since its signature was checked",
@@ -313,8 +323,23 @@ pub trait Mower {
     /// Writes plan.image into plan.partition only, reads it back and restarts when the sha256 matches.
     async fn write(&self, dev: Self::Device, plan: &WritePlan, ctx: &mut Ctx<'_>) -> Result<()>;
     async fn start_seen(&self) -> Result<StartSeen>;
-    /// Checks that the backup belongs to this device, then writes back its system partition only.
+    /// Checks that the backup belongs to this device, then writes back what this folder wrote.
     async fn back(&self, dev: Self::Device, backup: &Backup, ctx: &mut Ctx<'_>) -> Result<()>;
+
+    /// After the first start: whether a trial start of a new kernel follows, from the offers the owner took.
+    fn kernel_trial(&self, _taken: &[String]) -> bool {
+        false
+    }
+    /// After a passed trial start: the new kernel becomes the one the device starts, the old one its way out.
+    async fn write_kernel(
+        &self,
+        _dev: Self::Device,
+        _backup: &Backup,
+        _inputs: &Inputs,
+        _ctx: &mut Ctx<'_>,
+    ) -> Result<()> {
+        anyhow::bail!("this mower has no kernel of its own")
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +354,7 @@ mod tests {
             partition_sectors,
             image: PathBuf::new(),
             sha256: String::new(),
+            also: Vec::new(),
         }
     }
 

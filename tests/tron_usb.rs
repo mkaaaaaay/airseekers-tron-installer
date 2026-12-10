@@ -84,6 +84,7 @@ async fn a_tron_on_usb_backs_up_and_is_checked() {
         cancel: &cancel,
         log: &print,
         system_written: false,
+        taken: &[],
     };
     let found = tron.port.find().await.unwrap().unwrap();
     eprintln!("found: {found:?}");
