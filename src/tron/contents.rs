@@ -79,7 +79,7 @@ pub fn build(
 ) -> Result<Vec<u8>> {
     let mut a = Archive::new(mtime);
     if let Some(k) = kernel {
-        k.add_modules(&mut a)?;
+        k.add_to_pack(&mut a)?;
     }
     let parts = known.parts();
     for part in &known.required {

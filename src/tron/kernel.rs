@@ -17,6 +17,9 @@ pub const SCHEMA: u64 = 1;
 const MAX_ITB: u64 = 256 << 20;
 const MAX_MODULES: u64 = 64 << 20;
 const MAX_JSON: u64 = 64 << 10;
+/// The kernel the installer put into recovery for the trial start: release, size and sha256 of boot.itb. The host
+/// starts the trial only when the first size bytes of recovery have that sha256.
+pub const TRIAL: &str = "etc/mowbite/kernel-trial.json";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -214,8 +217,17 @@ impl Kernel {
         }
     }
 
-    /// The modules into the pack, below usr/lib/modules: /lib is a link to usr/lib on the Tron.
-    pub fn add_modules(&self, a: &mut Archive) -> Result<()> {
+    /// Into the pack: the modules below usr/lib/modules (/lib is a link to usr/lib on the Tron), and TRIAL, by
+    /// which the host knows the kernel in recovery before it starts it on trial.
+    pub fn add_to_pack(&self, a: &mut Archive) -> Result<()> {
+        let trial = serde_json::json!({
+            "release": self.release,
+            "boot_itb": {
+                "size": self.boot_itb.len(),
+                "sha256": crate::store::hex(&Sha256::digest(&self.boot_itb)),
+            },
+        });
+        a.file(TRIAL, 0o644, (0, 0), format!("{trial}\n").as_bytes())?;
         let mut list = tar::Archive::new(&self.modules_tar[..]);
         for entry in list.entries()? {
             let mut entry = entry?;
@@ -383,7 +395,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_modules_go_below_usr_lib() {
+    fn the_modules_and_the_trial_note_go_into_the_pack() {
         let dir = tempfile::tempdir().unwrap();
         let k = Kernel::read(&found(package(
             dir.path(),
@@ -394,7 +406,7 @@ pub(crate) mod tests {
         )))
         .unwrap();
         let mut a = Archive::new(0);
-        k.add_modules(&mut a).unwrap();
+        k.add_to_pack(&mut a).unwrap();
         let data = a.finish();
         let mut names: Vec<String> = tar::Archive::new(&data[..])
             .entries()
@@ -405,10 +417,23 @@ pub(crate) mod tests {
         assert_eq!(
             names,
             [
+                TRIAL.to_string(),
                 format!("usr/lib/modules/{RELEASE}/"),
                 format!("usr/lib/modules/{RELEASE}/kernel/a.ko"),
                 format!("usr/lib/modules/{RELEASE}/modules.dep"),
             ]
+        );
+        let trial: serde_json::Value = tar::Archive::new(&data[..])
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap())
+            .find(|e| e.path().unwrap().to_string_lossy() == TRIAL)
+            .map(|e| serde_json::from_reader(e).unwrap())
+            .unwrap();
+        assert_eq!(
+            trial,
+            serde_json::json!({"release": RELEASE, "boot_itb": {"size": 3,
+                "sha256": crate::store::hex(&Sha256::digest(b"itb"))}})
         );
     }
 }
