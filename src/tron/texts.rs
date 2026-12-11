@@ -323,13 +323,12 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "tron.kernel_offer",
-        "Für diese Tron gibt es den MowBite-Kern, einen eigenen Linux-Kern. Er bringt: Neustart durch den Watchdog \
-         bei einem Hänger, Abschalten nach wiederholten Abstürzen, Mobilfunk mit Firewall und eSIM, SMS-Meldungen, \
-         Diebstahlalarm und RTK über SIM oder Funk. Ohne ihn läuft MowBite OS mit dem Hersteller-Kern, diese \
-         Funktionen fehlen dann.",
-        "There is the MowBite kernel for this Tron, a Linux kernel of its own. It brings: a restart by the watchdog \
-         when it hangs, switching off after repeated crashes, mobile data with firewall and eSIM, SMS messages, theft \
-         alarm and RTK over SIM or radio. Without it MowBite OS runs on the vendor kernel and these are missing.",
+        "Für diese Tron gibt es den MowBite-Kern, einen eigenen Linux-Kern (6.12 statt 5.10 des Herstellers, \
+         der keine Sicherheitsupdates mehr bekommt). Er bringt dazu den Neustart durch den Watchdog, wenn die Tron \
+         hängt. Ohne ihn läuft MowBite OS mit dem Hersteller-Kern, nur dieser Neustart fehlt dann.",
+        "There is the MowBite kernel for this Tron, a Linux kernel of its own (6.12 instead of the vendor's 5.10, \
+         which gets no security updates any more). It also brings the restart by the watchdog when the Tron hangs. \
+         Without it MowBite OS runs on the vendor kernel, only this restart is missing then.",
     ),
     (
         "tron.kernel_offer_ask",
