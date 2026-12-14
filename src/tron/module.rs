@@ -214,16 +214,11 @@ fn part_written(now: &[u8], kernel: &[u8], saved: &[u8]) -> bool {
             .all(|(i, (n, old))| n == old || kernel.get(i * s..(i + 1) * s).is_some_and(|k| n == k))
 }
 
-/// The kernel areas holding what an install of this installer leaves there: a MowBite kernel, or in recovery the
+/// Whether a kernel area holds what an install of this installer leaves there: a MowBite kernel, or in recovery the
 /// saved boot once the kernel went into boot.
-async fn kernel_areas_of_ours<D: Disk>(
-    disk: &mut D,
-    table: &[Part],
-    b: &Backup,
-) -> Result<Vec<&'static str>> {
+async fn kernel_area_of_ours<D: Disk>(disk: &mut D, table: &[Part], b: &Backup) -> Result<bool> {
     let boot_bytes = (sectors(part(table, "boot")?) * SECTOR) as usize;
     let vendor = saved_sha256(b, "boot")?;
-    let mut out = Vec::new();
     for name in back::KERNEL_AREAS {
         let p = part(table, name)?;
         let mut data = vec![0u8; (sectors(p) * SECTOR) as usize];
@@ -234,10 +229,10 @@ async fn kernel_areas_of_ours<D: Disk>(
         let mowbite =
             fit::read_boot(&data).is_ok_and(|k| super::kernel::release_fits(&k.kernel_release));
         if (name == "recovery" && saved_boot) || mowbite {
-            out.push(name);
+            return Ok(true);
         }
     }
-    Ok(out)
+    Ok(false)
 }
 
 /// Writes `data` into the start of partition `name` and reads it back.
@@ -692,14 +687,16 @@ impl<P: Port> Mower for Tron<P> {
     async fn back(&self, mut dev: Self::Device, b: &Backup, ctx: &mut Ctx<'_>) -> Result<()> {
         ctx.progress.step("tron.check_backup");
         let table = read_table(&mut dev.disk).await.context(NothingWritten)?;
-        // A folder that wrote here may have written the kernel areas too; without its run (.run.json lost) the
-        // device shows which ones hold an install of ours.
-        let skip = if ctx.system_written {
+        // A folder that wrote here may have written the kernel areas too; without its run (.run.json lost) an
+        // install of ours in one of them leaves both out, as a write may have stopped inside the other.
+        let ours = ctx.system_written
+            || kernel_area_of_ours(&mut dev.disk, &table, b)
+                .await
+                .context(NothingWritten)?;
+        let skip = if ours {
             back::KERNEL_AREAS.to_vec()
         } else {
-            kernel_areas_of_ours(&mut dev.disk, &table, b)
-                .await
-                .context(NothingWritten)?
+            Vec::new()
         };
         back::belongs_here(&mut dev.disk, &table, b, &skip)
             .await
@@ -1441,6 +1438,31 @@ mod tests {
         d.kernel_started().unwrap();
         assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Done);
         assert!(std::fs::read(&path).unwrap()[boot.clone()] != before[boot.clone()]);
+
+        std::fs::remove_file(crate::run::Run::path(&w.root())).unwrap();
+        tron.port.started.set(false);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Back).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Done);
+        assert!(std::fs::read(&path).unwrap() == before, "back is not whole");
+    }
+
+    #[tokio::test]
+    async fn back_without_the_run_file_after_a_boot_write_cut_short() {
+        let mut w = world();
+        let (path, before, image, [boot, _]) = kernel_world(&mut w);
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        assert!(matches!(
+            w.until_asked(&mut d).await.unwrap(),
+            Next::Agree(_)
+        ));
+        d.agree_taking(vec![KERNEL_OFFER.into()]).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
+        // recovery holds the kernel of the trial, boot two sectors of it over the vendor kernel.
+        let s = SECTOR as usize;
+        let mut cut = std::fs::read(&path).unwrap();
+        cut[boot.start..boot.start + 2 * s].copy_from_slice(&image[..2 * s]);
+        std::fs::write(&path, &cut).unwrap();
 
         std::fs::remove_file(crate::run::Run::path(&w.root())).unwrap();
         tron.port.started.set(false);
