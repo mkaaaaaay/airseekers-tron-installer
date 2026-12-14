@@ -41,11 +41,14 @@ pub async fn belongs_here<D: Disk>(
         "the partition table differs from the one in the backup"
     );
     let all = areas(table_now, disk.sectors())?;
-    for (name, want) in backup
-        .fingerprint
-        .iter()
-        .filter(|(n, _)| !skip.contains(&n.as_str()))
-    {
+    // Every area of the proof but `skip`, also one the backup lacks: a backup without it proves nothing.
+    for name in FINGERPRINT.iter().filter(|n| !skip.contains(n)) {
+        let want = backup
+            .fingerprint
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, sum)| sum)
+            .with_context(|| format!("the backup has no fingerprint of {name}"))?;
         let area: &Area = all
             .iter()
             .find(|a| a.name == *name)
@@ -190,6 +193,16 @@ mod tests {
         let mut t = table();
         t[4].last_sector = 198;
         assert!(belongs_here(&mut disk, &t, &b, &[]).await.is_err());
+        // A backup without the whole fingerprint proves nothing.
+        std::fs::write(&flash, vec![7u8; 256 * 512]).unwrap();
+        let mut disk = FileDisk::open(&flash, vec![]).unwrap();
+        belongs_here(&mut disk, &table(), &b, &[]).await.unwrap();
+        let mut part = b.clone();
+        part.fingerprint.retain(|(n, _)| n != "uboot");
+        let err = belongs_here(&mut disk, &table(), &part, &[])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no fingerprint of uboot"), "{err}");
 
         std::fs::write(store.path("rootfs.img.zst").unwrap(), vec![0u8; 120 * 512]).unwrap();
         let Err(err) = plan(&store, &b, "rootfs", &Quiet) else {
