@@ -8,6 +8,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const SUMS: &str = "SHA256SUMS";
+/// Marks a backup folder of the installer; a picked folder without it is never taken as one.
+pub const MARK: &str = ".mowbite-backup";
 
 pub struct Store {
     root: PathBuf,
@@ -78,10 +80,39 @@ pub fn private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The sha256 recorded in SHA256SUMS of folder `root` for a finished file.
+pub fn recorded_in(root: &Path, name: &str) -> Result<Option<String>> {
+    let path = root.join(SUMS);
+    // Only a missing list means nothing is finished; any other failure must not look like it.
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+    };
+    let mut found = None;
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        if let Some((sum, file_name)) = line.split_once("  ")
+            && file_name == name
+        {
+            if found.is_some() {
+                bail!("{name} is listed twice in {SUMS}");
+            }
+            found = Some(sum.to_string());
+        }
+    }
+    Ok(found)
+}
+
 impl Store {
     /// The folder for its owner only: it holds the whole flash with keys and Wi-Fi.
     pub fn open(root: &Path) -> Result<Self> {
         private_dir(root)?;
+        let mark = root.join(MARK);
+        if !mark.is_file() {
+            std::fs::write(&mark, "MowBite installer backup folder\n")
+                .with_context(|| format!("write {}", mark.display()))?;
+        }
         Ok(Store {
             root: root.to_path_buf(),
         })
@@ -112,26 +143,7 @@ impl Store {
 
     /// The sha256 recorded for a finished file.
     pub fn recorded(&self, name: &str) -> Result<Option<String>> {
-        let path = self.root.join(SUMS);
-        // Only a missing list means nothing is finished; any other failure must not look like it.
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
-        };
-        let mut found = None;
-        for line in BufReader::new(file).lines() {
-            let line = line?;
-            if let Some((sum, file_name)) = line.split_once("  ")
-                && file_name == name
-            {
-                if found.is_some() {
-                    bail!("{name} is listed twice in {SUMS}");
-                }
-                found = Some(sum.to_string());
-            }
-        }
-        Ok(found)
+        recorded_in(&self.root, name)
     }
 
     /// Reads the whole file and compares it with its line in SHA256SUMS; use the file only after this passed.

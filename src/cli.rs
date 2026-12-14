@@ -84,18 +84,18 @@ pub fn store_name() -> &'static str {
 }
 
 /// Whether dir can be the backup folder: missing, empty or made by the installer. The installer limits its rights to
-/// the owner, so a folder of other files (Documents, a USB stick) is never taken.
+/// the owner and clears files it does not know in it, so a folder of other files (Documents, a USB stick) is never
+/// taken, whatever names it holds.
 pub fn store_fits(dir: &Path) -> bool {
-    let entries = match std::fs::read_dir(dir) {
+    let mut entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
     };
-    let mut entries = entries.flatten().peekable();
-    entries.peek().is_none()
-        || entries.any(|e| {
-            [crate::store::SUMS, DOWNLOADED, "work", SHEET]
-                .contains(&&*e.file_name().to_string_lossy())
-        })
+    entries.next().is_none()
+        || dir.join(crate::store::MARK).is_file()
+        // Made before the mark: a run or a finished backup of the installer.
+        || dir.join(crate::run::FILE).is_file()
+        || crate::store::recorded_in(dir, crate::run::BACKUP_FILE).is_ok_and(|r| r.is_some())
 }
 
 /// The backup folder for a folder the owner picked: the folder itself when it fits, else a new one inside it.
@@ -551,13 +551,39 @@ mod tests {
         assert!(store_fits(&at("new")));
         std::fs::create_dir(at("empty")).unwrap();
         assert!(store_fits(&at("empty")));
-        for ours in [crate::store::SUMS, DOWNLOADED, "work", SHEET] {
+        let sums_of_ours = format!("{}  {}\n", "0".repeat(64), crate::run::BACKUP_FILE);
+        for (ours, data) in [
+            (crate::store::MARK, ""),
+            (crate::run::FILE, "{}"),
+            (crate::store::SUMS, sums_of_ours.as_str()),
+        ] {
             let folder = at(&format!("with-{ours}"));
             std::fs::create_dir(&folder).unwrap();
             std::fs::write(folder.join("other.txt"), "").unwrap();
-            std::fs::write(folder.join(ours), "").unwrap();
+            std::fs::write(folder.join(ours), data).unwrap();
             assert!(store_fits(&folder), "{ours}");
             assert_eq!(store_in(&folder), folder);
+        }
+        let opened = at("opened");
+        crate::store::Store::open(&opened).unwrap();
+        std::fs::write(opened.join("x"), "").unwrap();
+        assert!(store_fits(&opened));
+        // Names a folder of other files may hold too.
+        for name in [crate::store::SUMS, DOWNLOADED, "work", SHEET] {
+            let folder = at(&format!("other-{name}"));
+            std::fs::create_dir_all(folder.join("x")).unwrap();
+            std::fs::write(folder.join("brief.txt"), "").unwrap();
+            if name == crate::store::SUMS {
+                std::fs::write(
+                    folder.join(name),
+                    format!("{}  ubuntu.iso\n", "0".repeat(64)),
+                )
+                .unwrap();
+            } else {
+                std::fs::create_dir(folder.join(name)).unwrap();
+            }
+            assert!(!store_fits(&folder), "{name}");
+            assert_eq!(store_in(&folder), folder.join(store_name()));
         }
         std::fs::create_dir(at("documents")).unwrap();
         std::fs::write(at("documents").join("letter.txt"), "").unwrap();

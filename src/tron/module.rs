@@ -16,6 +16,10 @@ use std::fs::File;
 use std::path::PathBuf;
 
 const NO_SERIAL: &str = "tron.no_serial";
+/// boot holds neither the vendor kernel nor part of the kernel of the trial.
+const KERNEL_AREAS_CHANGED: &str = "tron.kernel_areas_changed";
+/// recovery does not hold the kernel of this installer: it did not start on trial.
+const KERNEL_NOT_TRIED: &str = "tron.kernel_not_tried";
 /// The offer of the MowBite kernel; its details name the release, its question is "tron.kernel_offer_ask".
 pub const KERNEL_OFFER: &str = "tron.kernel_offer";
 /// The meta partition is 128 MiB on a Tron; it is read whole, so a larger one is refused.
@@ -772,16 +776,14 @@ impl<P: Port> Mower for Tron<P> {
                     tried
                         && crate::store::hex(&sha2::Sha256::digest(&saved_boot)) == vendor
                         && part_written(&boot_now, &data, &saved_boot),
-                    "tron.kernel_areas_changed: boot is neither the vendor kernel nor part of the kernel of \
-                     the trial"
+                    "{KERNEL_AREAS_CHANGED}: boot is neither the vendor kernel nor part of the kernel of the \
+                     trial"
                 );
             }
             ensure!(
                 tried,
-                anyhow!(
-                    "tron.kernel_not_tried: recovery does not hold the kernel of this installer"
-                )
-                .context(NothingWritten)
+                anyhow!("{KERNEL_NOT_TRIED}: recovery does not hold the kernel of this installer")
+                    .context(NothingWritten)
             );
         }
         ctx.progress.step("tron.write_kernel");
@@ -1400,10 +1402,7 @@ mod tests {
         std::fs::write(&path, &odd).unwrap();
         let err = write_kernel(&mut w).await.unwrap_err();
         assert!(err.downcast_ref::<NothingWritten>().is_none(), "{err:#}");
-        assert!(
-            format!("{err:#}").contains("tron.kernel_areas_changed"),
-            "{err:#}"
-        );
+        assert!(format!("{err:#}").contains(KERNEL_AREAS_CHANGED), "{err:#}");
         assert!(std::fs::read(&path).unwrap() == odd);
 
         // Two sectors of the kernel in boot, the rest vendor: written again.

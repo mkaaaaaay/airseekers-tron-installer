@@ -7,6 +7,7 @@ use mowbite_installer::mower::{Mower, Progress, Tables, Wifi};
 use mowbite_installer::run::Goal;
 use mowbite_installer::run::Run;
 use mowbite_installer::sign::Signers;
+use mowbite_installer::store::Store;
 use mowbite_installer::text::{Bar, Owner, explain, german, stopped, text_of, word};
 use mowbite_installer::tron::module::{SPACE, Tron, before, check_wifi};
 use mowbite_installer::tron::port::UsbPort;
@@ -28,6 +29,8 @@ fn tron(
     signers: &Signers,
     progress: &dyn Progress,
 ) -> Result<(Tron<UsbPort>, Tables)> {
+    // Marked as ours before the release goes into it.
+    Store::open(&args.store)?;
     if args.download
         && let Err(error) = fetch::fetch(
             &fetch::Https::new(),
