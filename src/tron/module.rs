@@ -149,17 +149,103 @@ fn area_plan(
     })
 }
 
+/// Areas written one after the other as one write. From the first written block on the frame offers only back or
+/// go on, never a half written system: the later areas no longer stop on a cancel, and their errors do not say
+/// that nothing was written.
+struct Sequence<'a> {
+    cancel: &'a Cancel,
+    go_on: Cancel,
+    started: bool,
+}
+
+impl<'a> Sequence<'a> {
+    fn new(cancel: &'a Cancel) -> Self {
+        Sequence {
+            cancel,
+            go_on: Cancel::default(),
+            started: false,
+        }
+    }
+
+    fn cancel(&self) -> &Cancel {
+        if self.started {
+            &self.go_on
+        } else {
+            self.cancel
+        }
+    }
+
+    /// The result of one area; every area after it belongs to a write already begun.
+    fn area<T>(&mut self, r: Result<T>) -> Result<T> {
+        let later = std::mem::replace(&mut self.started, true);
+        r.map_err(|e| if later { begun(e) } else { e })
+    }
+}
+
+/// The error of an area after the first one of a write: the same text without "nothing was written".
+fn begun(e: anyhow::Error) -> anyhow::Error {
+    if e.downcast_ref::<NothingWritten>().is_none() {
+        return e;
+    }
+    let nothing = NothingWritten.to_string();
+    let causes: Vec<String> = e
+        .chain()
+        .map(ToString::to_string)
+        .filter(|c| *c != nothing)
+        .collect();
+    anyhow!(causes.join(": "))
+}
+
+/// Whether `now`, a whole boot partition, is `saved` with a start of `kernel` written over it in part: each sector
+/// is the one of the kernel or the saved one, past the kernel the saved one.
+fn part_written(now: &[u8], kernel: &[u8], saved: &[u8]) -> bool {
+    let s = SECTOR as usize;
+    now.len() == saved.len()
+        && now
+            .chunks(s)
+            .zip(saved.chunks(s))
+            .enumerate()
+            .all(|(i, (n, old))| n == old || kernel.get(i * s..(i + 1) * s).is_some_and(|k| n == k))
+}
+
+/// The kernel areas holding what an install of this installer leaves there: a MowBite kernel, or in recovery the
+/// saved boot once the kernel went into boot.
+async fn kernel_areas_of_ours<D: Disk>(
+    disk: &mut D,
+    table: &[Part],
+    b: &Backup,
+) -> Result<Vec<&'static str>> {
+    let boot_bytes = (sectors(part(table, "boot")?) * SECTOR) as usize;
+    let vendor = saved_sha256(b, "boot")?;
+    let mut out = Vec::new();
+    for name in back::KERNEL_AREAS {
+        let p = part(table, name)?;
+        let mut data = vec![0u8; (sectors(p) * SECTOR) as usize];
+        disk.read(p.first_sector, &mut data).await?;
+        let saved_boot = data
+            .get(..boot_bytes)
+            .is_some_and(|head| crate::store::hex(&sha2::Sha256::digest(head)) == vendor);
+        let mowbite =
+            fit::read_boot(&data).is_ok_and(|k| super::kernel::release_fits(&k.kernel_release));
+        if (name == "recovery" && saved_boot) || mowbite {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
 /// Writes `data` into the start of partition `name` and reads it back.
 async fn write_bytes<D: Disk>(
     disk: D,
     table: &[Part],
     name: &str,
     data: &[u8],
-    ctx: &Ctx<'_>,
+    cancel: &Cancel,
+    progress: &dyn Progress,
 ) -> Result<D> {
     let sha = crate::store::hex(&sha2::Sha256::digest(data));
     let plan = area_plan(table, name, PathBuf::new(), data.len() as u64 / SECTOR, sha)?;
-    image::write_and_verify(disk, table, &mut &data[..], &plan, ctx.cancel, ctx.progress).await
+    image::write_and_verify(disk, table, &mut &data[..], &plan, cancel, progress).await
 }
 
 /// Whether partition `name` on the device is the one of the backup; reads all of it.
@@ -168,13 +254,13 @@ async fn holds_saved<D: Disk>(
     table: &[Part],
     b: &Backup,
     name: &str,
-    ctx: &Ctx<'_>,
+    cancel: &Cancel,
 ) -> Result<bool> {
     let area = backup::areas(table, disk.sectors())?
         .into_iter()
         .find(|a| a.name == name)
         .with_context(|| format!("no area {name}"))?;
-    let now = backup::read_area(disk, &area, ctx.cancel, &mut |_| {}, &mut |_| Ok(())).await?;
+    let now = backup::read_area(disk, &area, cancel, &mut |_| {}, &mut |_| Ok(())).await?;
     Ok(now == saved_sha256(b, name)?)
 }
 
@@ -185,12 +271,13 @@ async fn back_if_changed<D: Disk>(
     b: &Backup,
     name: &str,
     ctx: &Ctx<'_>,
+    cancel: &Cancel,
 ) -> Result<D> {
-    if holds_saved(&mut disk, table, b, name, ctx).await? {
+    if holds_saved(&mut disk, table, b, name, cancel).await? {
         return Ok(disk);
     }
     let (plan, mut src) = back::plan(ctx.store, b, name, ctx.progress)?;
-    image::write_and_verify(disk, table, &mut src, &plan, ctx.cancel, ctx.progress).await
+    image::write_and_verify(disk, table, &mut src, &plan, cancel, ctx.progress).await
 }
 
 /// The vendor rootfs read straight from its backup file, frame by frame; the file passed the check against
@@ -541,7 +628,7 @@ impl<P: Port> Mower for Tron<P> {
             if plan.also.iter().any(|more| more.partition == name) {
                 continue;
             }
-            if !holds_saved(&mut dev.disk, &table, b, name, ctx)
+            if !holds_saved(&mut dev.disk, &table, b, name, ctx.cancel)
                 .await
                 .context(NothingWritten)?
             {
@@ -549,22 +636,36 @@ impl<P: Port> Mower for Tron<P> {
                 back.push(back::plan(ctx.store, b, name, ctx.progress).context(NothingWritten)?);
             }
         }
+        let mut more_src = Vec::new();
+        for more in &plan.also {
+            more_src.push(File::open(&more.image).context(NothingWritten)?);
+        }
+        let mut seq = Sequence::new(ctx.cancel);
         let mut disk = dev.disk;
         for (area, mut saved) in back {
             ctx.progress.step("tron.write_vendor_kernel");
-            disk =
-                image::write_and_verify(disk, &table, &mut saved, &area, ctx.cancel, ctx.progress)
-                    .await?;
+            let r = image::write_and_verify(
+                disk,
+                &table,
+                &mut saved,
+                &area,
+                seq.cancel(),
+                ctx.progress,
+            )
+            .await;
+            disk = seq.area(r)?;
         }
         ctx.progress.step("tron.write");
-        disk =
-            image::write_and_verify(disk, &table, &mut src, plan, ctx.cancel, ctx.progress).await?;
+        let r =
+            image::write_and_verify(disk, &table, &mut src, plan, seq.cancel(), ctx.progress).await;
+        disk = seq.area(r)?;
         drop(src);
-        for more in &plan.also {
+        for (more, mut src) in plan.also.iter().zip(more_src) {
             ctx.progress.step("tron.write_kernel");
-            let mut src = File::open(&more.image)?;
-            disk = image::write_and_verify(disk, &table, &mut src, more, ctx.cancel, ctx.progress)
-                .await?;
+            let r =
+                image::write_and_verify(disk, &table, &mut src, more, seq.cancel(), ctx.progress)
+                    .await;
+            disk = seq.area(r)?;
         }
         for path in std::iter::once(&plan.image).chain(plan.also.iter().map(|p| &p.image)) {
             if let Err(e) = std::fs::remove_file(path) {
@@ -585,25 +686,37 @@ impl<P: Port> Mower for Tron<P> {
     async fn back(&self, mut dev: Self::Device, b: &Backup, ctx: &mut Ctx<'_>) -> Result<()> {
         ctx.progress.step("tron.check_backup");
         let table = read_table(&mut dev.disk).await.context(NothingWritten)?;
-        // A folder that wrote here may have written the kernel areas too.
-        let skip: &[&str] = if ctx.system_written {
-            &back::KERNEL_AREAS
+        // A folder that wrote here may have written the kernel areas too; without its run (.run.json lost) the
+        // device shows which ones hold an install of ours.
+        let skip = if ctx.system_written {
+            back::KERNEL_AREAS.to_vec()
         } else {
-            &[]
+            kernel_areas_of_ours(&mut dev.disk, &table, b)
+                .await
+                .context(NothingWritten)?
         };
-        back::belongs_here(&mut dev.disk, &table, b, skip)
+        back::belongs_here(&mut dev.disk, &table, b, &skip)
             .await
             .context(NothingWritten)?;
         let (plan, mut src) =
             back::plan(ctx.store, b, "rootfs", ctx.progress).context(NothingWritten)?;
         ctx.progress.step("tron.write_back");
-        let mut disk =
-            image::write_and_verify(dev.disk, &table, &mut src, &plan, ctx.cancel, ctx.progress)
-                .await?;
+        let mut seq = Sequence::new(ctx.cancel);
+        let r = image::write_and_verify(
+            dev.disk,
+            &table,
+            &mut src,
+            &plan,
+            seq.cancel(),
+            ctx.progress,
+        )
+        .await;
+        let mut disk = seq.area(r)?;
         drop(src);
         // boot first: from then on both start the vendor kernel.
         for name in back::KERNEL_AREAS {
-            disk = back_if_changed(disk, &table, b, name, ctx).await?;
+            let r = back_if_changed(disk, &table, b, name, ctx, seq.cancel()).await;
+            disk = seq.area(r)?;
         }
         self.port.restart(disk).await.context(WrittenNotRestarted)
     }
@@ -640,42 +753,44 @@ impl<P: Port> Mower for Tron<P> {
         // boot already holds the kernel when an earlier attempt stopped between the two writes.
         let boot_done = boot_head == data;
         if !boot_done {
-            let areas = backup::areas(&table, dev.disk.sectors()).context(NothingWritten)?;
-            let boot_area = areas
-                .iter()
-                .find(|a| a.name == "boot")
-                .context("no area boot")
-                .context(NothingWritten)?;
-            let boot_now = backup::read_area(
-                &mut dev.disk,
-                boot_area,
-                ctx.cancel,
-                &mut |_| {},
-                &mut |_| Ok(()),
-            )
-            .await
-            .context(NothingWritten)?;
-            ensure!(
-                boot_now == saved_sha256(b, "boot")?,
-                anyhow!("tron.device_changed: boot is not the vendor kernel of the backup")
-                    .context(NothingWritten)
-            );
             let mut head = vec![0u8; data.len()];
             dev.disk
                 .read(rec.first_sector, &mut head)
                 .await
                 .context(NothingWritten)?;
+            let tried = head == data;
+            let mut boot_now = vec![0u8; (sectors(boot) * SECTOR) as usize];
+            dev.disk
+                .read(boot.first_sector, &mut boot_now)
+                .await
+                .context(NothingWritten)?;
+            let vendor = saved_sha256(b, "boot").context(NothingWritten)?;
+            if crate::store::hex(&sha2::Sha256::digest(&boot_now)) != vendor {
+                // An earlier attempt stopped inside boot: it is written again from the kernel that passed.
+                let saved_boot = saved(ctx.store, "boot").context(NothingWritten)?;
+                ensure!(
+                    tried
+                        && crate::store::hex(&sha2::Sha256::digest(&saved_boot)) == vendor
+                        && part_written(&boot_now, &data, &saved_boot),
+                    "tron.kernel_areas_changed: boot is neither the vendor kernel nor part of the kernel of \
+                     the trial"
+                );
+            }
             ensure!(
-                head == data,
-                anyhow!("tron.device_changed: recovery does not hold the kernel of the trial")
-                    .context(NothingWritten)
+                tried,
+                anyhow!(
+                    "tron.kernel_not_tried: recovery does not hold the kernel of this installer"
+                )
+                .context(NothingWritten)
             );
         }
         ctx.progress.step("tron.write_kernel");
+        let mut seq = Sequence::new(ctx.cancel);
         let disk = if boot_done {
             dev.disk
         } else {
-            write_bytes(dev.disk, &table, "boot", &data, ctx).await?
+            let r = write_bytes(dev.disk, &table, "boot", &data, seq.cancel(), ctx.progress).await;
+            seq.area(r)?
         };
         let (plan, mut src) = back::plan(ctx.store, b, "boot", ctx.progress)?;
         let plan = WritePlan {
@@ -688,8 +803,9 @@ impl<P: Port> Mower for Tron<P> {
             plan.sectors <= plan.partition_sectors,
             "the saved boot partition is larger than recovery"
         );
-        let disk = image::write_and_verify(disk, &table, &mut src, &plan, ctx.cancel, ctx.progress)
-            .await?;
+        let r = image::write_and_verify(disk, &table, &mut src, &plan, seq.cancel(), ctx.progress)
+            .await;
+        let disk = seq.area(r)?;
         self.port.restart(disk).await.context(WrittenNotRestarted)
     }
 }
@@ -1117,6 +1233,215 @@ mod tests {
         let parts = layout(boot_len.div_ceil(SECTOR));
         let boot = (parts[2].1 * SECTOR) as usize..((parts[2].2 + 1) * SECTOR) as usize;
         assert_eq!(std::fs::read(&path).unwrap()[boot.clone()], before[boot]);
+    }
+
+    /// Sets the cancel once a block of the system went out, as an owner who presses cancel while it is written.
+    struct CancelAfterBlock<'a>(&'a Cancel, std::cell::Cell<bool>);
+    impl Progress for CancelAfterBlock<'_> {
+        fn step(&self, step: &'static str) {
+            if matches!(step, "tron.write" | "tron.write_back") {
+                self.1.set(true);
+            }
+        }
+        fn bytes(&self, _: u64, _: u64) {
+            if self.1.get() {
+                self.0.set();
+            }
+        }
+    }
+
+    /// A FIT with a MowBite kernel, of several sectors and no larger than boot.
+    fn mowbite_itb() -> Vec<u8> {
+        boot_partition(
+            b"\x00Linux version 6.12.69-10-mowbite #1\n\x00",
+            BOOTARGS,
+            false,
+        )
+    }
+
+    /// A Tron with mowbite_itb() as kernel package: flash file, flash before, the kernel as it goes onto the flash,
+    /// the boot and recovery ranges.
+    fn kernel_world(w: &mut World) -> (PathBuf, Vec<u8>, Vec<u8>, [std::ops::Range<usize>; 2]) {
+        let (path, section) = flash(w.dir.path());
+        w.tables = Tables { raw: section };
+        w.base = base(w.dir.path());
+        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let before = std::fs::read(&path).unwrap();
+        let itb = mowbite_itb();
+        let dir = w.dir.path().join("kernel");
+        std::fs::create_dir(&dir).unwrap();
+        w.inputs.kernel = Some(kernel_package(&dir, &before, None, &itb));
+        let mut image = itb;
+        image.resize(image.len().next_multiple_of(SECTOR as usize), 0);
+        let boot_len = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
+        let parts = layout(boot_len.div_ceil(SECTOR));
+        let range = |i: usize| (parts[i].1 * SECTOR) as usize..((parts[i].2 + 1) * SECTOR) as usize;
+        (path, before, image, [range(2), range(3)])
+    }
+
+    /// Backed up and agreed with the kernel taken; the driver is left before the write.
+    async fn agreed(w: &mut World, tron: &Tron<FilePort>) -> Backup {
+        let mut d = Driver::open(tron, &w.root(), Goal::Install).unwrap();
+        assert!(matches!(
+            w.until_asked(&mut d).await.unwrap(),
+            Next::Agree(_)
+        ));
+        d.run.backup.clone().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_cancel_after_the_first_block_writes_all_areas_of_the_install() {
+        let mut w = world();
+        let (path, before, image, [_, recovery]) = kernel_world(&mut w);
+        let tron = file_tron(&path);
+        let b = agreed(&mut w, &tron).await;
+        let found = tron.detect().await.unwrap().unwrap();
+        let (dev, _) = tron.open(&found, &mut ctx(&mut w)).await.unwrap();
+        let cancel = Cancel::default();
+        let taken = [KERNEL_OFFER.to_string()];
+        let mut c = Ctx {
+            store: &mut w.store,
+            work: &w.work,
+            tables: &w.tables,
+            progress: &CancelAfterBlock(&cancel, Default::default()),
+            cancel: &cancel,
+            log: &Quiet,
+            system_written: false,
+            taken: &taken,
+        };
+        let plan = tron.prepare(&b, &w.base, &w.inputs, &mut c).await.unwrap();
+        assert_eq!(plan.also.len(), 1);
+        tron.write(dev, &b, &plan, &mut c).await.unwrap();
+        let now = std::fs::read(&path).unwrap();
+        assert_eq!(
+            &now[recovery.start..recovery.start + image.len()],
+            &image[..]
+        );
+        let r = rootfs_range();
+        assert!(now[r.clone()] != before[r], "rootfs unchanged");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_after_the_first_block_writes_all_areas_of_back() {
+        let mut w = world();
+        let (path, before, image, [boot, recovery]) = kernel_world(&mut w);
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        assert!(matches!(
+            w.until_asked(&mut d).await.unwrap(),
+            Next::Agree(_)
+        ));
+        d.agree_taking(vec![KERNEL_OFFER.into()]).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
+        let b = d.run.backup.clone().unwrap();
+        // The kernel went into boot as after a passed trial, recovery holds it too.
+        let mut flash = std::fs::read(&path).unwrap();
+        flash[boot.start..boot.start + image.len()].copy_from_slice(&image);
+        std::fs::write(&path, &flash).unwrap();
+        assert_eq!(
+            &flash[recovery.start..recovery.start + image.len()],
+            &image[..]
+        );
+
+        tron.port.started.set(false);
+        let found = tron.detect().await.unwrap().unwrap();
+        let (dev, _) = tron.open(&found, &mut ctx(&mut w)).await.unwrap();
+        let cancel = Cancel::default();
+        let mut c = Ctx {
+            store: &mut w.store,
+            work: &w.work,
+            tables: &w.tables,
+            progress: &CancelAfterBlock(&cancel, Default::default()),
+            cancel: &cancel,
+            log: &Quiet,
+            system_written: true,
+            taken: &[],
+        };
+        tron.back(dev, &b, &mut c).await.unwrap();
+        assert!(std::fs::read(&path).unwrap() == before, "back is not whole");
+    }
+
+    #[tokio::test]
+    async fn a_boot_write_cut_short_after_the_trial_is_written_again() {
+        let mut w = world();
+        let (path, before, image, [boot, recovery]) = kernel_world(&mut w);
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        assert!(matches!(
+            w.until_asked(&mut d).await.unwrap(),
+            Next::Agree(_)
+        ));
+        d.agree_taking(vec![KERNEL_OFFER.into()]).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
+        let b = d.run.backup.clone().unwrap();
+        let s = SECTOR as usize;
+        assert!(image.len() > 2 * s);
+        let write_kernel = async |w: &mut World| {
+            tron.port.started.set(false);
+            let found = tron.detect().await.unwrap().unwrap();
+            let (dev, _) = tron.open(&found, &mut ctx(w)).await.unwrap();
+            let mut c = Ctx {
+                store: &mut w.store,
+                work: &w.work,
+                tables: &w.tables,
+                progress: &Quiet,
+                cancel: &w.cancel,
+                log: &Quiet,
+                system_written: true,
+                taken: &[],
+            };
+            tron.write_kernel(dev, &b, &w.inputs, &mut c).await
+        };
+
+        // boot neither the vendor kernel nor part of ours: back, not "nothing written".
+        let trial = std::fs::read(&path).unwrap();
+        let mut odd = trial.clone();
+        odd[boot.start..boot.start + s].fill(0xa5);
+        std::fs::write(&path, &odd).unwrap();
+        let err = write_kernel(&mut w).await.unwrap_err();
+        assert!(err.downcast_ref::<NothingWritten>().is_none(), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("tron.kernel_areas_changed"),
+            "{err:#}"
+        );
+        assert!(std::fs::read(&path).unwrap() == odd);
+
+        // Two sectors of the kernel in boot, the rest vendor: written again.
+        let mut cut = trial.clone();
+        cut[boot.start..boot.start + 2 * s].copy_from_slice(&image[..2 * s]);
+        std::fs::write(&path, &cut).unwrap();
+        write_kernel(&mut w).await.unwrap();
+        let now = std::fs::read(&path).unwrap();
+        assert_eq!(&now[boot.start..boot.start + image.len()], &image[..]);
+        assert!(now[recovery.start..recovery.start + boot.len()] == before[boot.clone()]);
+    }
+
+    #[tokio::test]
+    async fn back_without_the_run_file_finds_the_kernel_areas_of_ours() {
+        let mut w = world();
+        let (path, before, _, [boot, _]) = kernel_world(&mut w);
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        assert!(matches!(
+            w.until_asked(&mut d).await.unwrap(),
+            Next::Agree(_)
+        ));
+        d.agree_taking(vec![KERNEL_OFFER.into()]).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
+        d.started().unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::KernelProbe);
+        d.kernel_probed(true).unwrap();
+        tron.port.started.set(false);
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::KernelNetwork);
+        d.kernel_started().unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Done);
+        assert!(std::fs::read(&path).unwrap()[boot.clone()] != before[boot.clone()]);
+
+        std::fs::remove_file(crate::run::Run::path(&w.root())).unwrap();
+        tron.port.started.set(false);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Back).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Done);
+        assert!(std::fs::read(&path).unwrap() == before, "back is not whole");
     }
 
     /// An OS bundle whose platform file lists `chassis` for the motor board and 0.6.36 for the blade board.

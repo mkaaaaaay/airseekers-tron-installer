@@ -63,6 +63,20 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
          backup folder. Keep the old backup until the new one is done.",
     ),
     (
+        "tron.kernel_areas_changed",
+        "Der neue Kern ist nicht vollständig geschrieben, und boot hält einen unbekannten Stand. Mit diesem \
+         Sicherungsordner „Zurück“ wählen: Der Installer schreibt den Werksstand der Tron zurück.",
+        "The new kernel is not fully written, and boot holds an unknown state. Choose \"Back\" with this backup \
+         folder: the installer writes the factory state of the Tron back.",
+    ),
+    (
+        "tron.kernel_not_tried",
+        "Der Kern dieses Installers ist nicht der, der auf der Tron zur Probe gestartet ist (etwa ein neuerer \
+         Installer). Mit diesem Sicherungsordner „Zurück“ wählen und danach neu installieren.",
+        "The kernel of this installer is not the one the Tron started on trial (a newer installer, say). Choose \
+         \"Back\" with this backup folder, then install again.",
+    ),
+    (
         "tron.no_vendor_system",
         "Auf der Tron läuft nicht das System des Herstellers. Der Installer sichert nur einen Werksstand; \
          für eine Tron mit MowBite OS den Ordner der ersten Sicherung nehmen.",

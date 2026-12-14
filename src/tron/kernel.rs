@@ -78,7 +78,7 @@ fn is_sha256(s: &str) -> bool {
 }
 
 /// "6.12.69-10-mowbite": a version, a build number and the ending the rootfs knows the MowBite kernel by.
-fn release_fits(r: &str) -> bool {
+pub(crate) fn release_fits(r: &str) -> bool {
     let Some(rest) = r.strip_suffix("-mowbite") else {
         return false;
     };
