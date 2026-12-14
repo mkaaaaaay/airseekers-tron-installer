@@ -34,6 +34,8 @@ pub struct Fake {
     pub no_driver: RefCell<bool>,
     /// Where prepare leaves its image; nowhere when empty.
     pub image: RefCell<PathBuf>,
+    /// The error the next write of the kernel ends with.
+    pub kernel_error: RefCell<Option<anyhow::Error>>,
 }
 
 impl Fake {
@@ -168,7 +170,7 @@ impl Mower for Fake {
     }
     async fn write_kernel(&self, _: (), _: &Backup, _: &Inputs, _: &mut Ctx<'_>) -> Result<()> {
         self.calls.borrow_mut().push("write_kernel");
-        Ok(())
+        self.kernel_error.borrow_mut().take().map_or(Ok(()), Err)
     }
 }
 

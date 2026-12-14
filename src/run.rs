@@ -88,6 +88,11 @@ struct Described {
 }
 
 impl Run {
+    /// A write of the system or of the kernel began and did not finish.
+    pub fn half_written(&self) -> bool {
+        self.writing || self.kernel_writing
+    }
+
     pub fn new(mower: &str, goal: Goal) -> Self {
         Run {
             version: VERSION,
@@ -446,6 +451,7 @@ impl<'m, M: Mower> Driver<'m, M> {
             }
         };
         let backup = self.run.backup.clone().context("made at Backup")?;
+        let was_writing = self.run.kernel_writing;
         self.run.kernel_writing = true;
         self.run.save(&self.root)?;
         match self.mower.write_kernel(dev, &backup, inputs, ctx).await {
@@ -454,7 +460,7 @@ impl<'m, M: Mower> Driver<'m, M> {
                 self.kernel_written(Next::SwitchOffAndOn)
             }
             Err(e) if e.downcast_ref::<NothingWritten>().is_some() => {
-                self.run.kernel_writing = false;
+                self.run.kernel_writing = was_writing;
                 self.run.save(&self.root)?;
                 Err(e)
             }
@@ -570,7 +576,7 @@ impl<'m, M: Mower> Driver<'m, M> {
 
     /// The frame ends the run: without writing the prepared image goes. Ok(true) when nothing was written.
     pub fn leave(&mut self) -> Result<bool> {
-        if self.run.writing || self.run.kernel_writing {
+        if self.run.half_written() {
             return Ok(false);
         }
         self.run.discard_plan();
@@ -760,6 +766,37 @@ mod tests {
         let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
         assert_eq!(fake.ran("write"), 2);
+    }
+
+    #[tokio::test]
+    async fn nothing_written_again_keeps_a_half_written_kernel() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        *fake.findings.borrow_mut() = vec![Finding::Offer {
+            code: "fake.kernel".into(),
+            details: "6.12.69-10-mowbite".into(),
+        }];
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert!(matches!(
+            w.until_asked(&mut d).await.unwrap(),
+            Next::Agree(_)
+        ));
+        d.agree_taking(vec!["fake.kernel".into()]).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
+        d.started().unwrap();
+        d.kernel_probed(true).unwrap();
+        *fake.kernel_error.borrow_mut() = Some(anyhow::anyhow!("cut off"));
+        assert!(w.until_asked(&mut d).await.is_err());
+        assert!(d.run.kernel_writing);
+        *fake.kernel_error.borrow_mut() =
+            Some(anyhow::anyhow!("cancelled").context(NothingWritten));
+        assert!(w.until_asked(&mut d).await.is_err());
+        assert!(d.run.kernel_writing);
+        assert!(!d.leave().unwrap());
+        drop(d);
+        assert!(Run::load(&w.root()).unwrap().unwrap().half_written());
+        let d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert_eq!(d.run.step, Step::KernelWrite);
     }
 
     #[tokio::test]
