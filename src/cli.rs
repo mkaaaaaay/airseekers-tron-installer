@@ -762,6 +762,7 @@ mod tests {
         assert!(bundles(&release, &signers).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_kernel_package_needs_the_kernel_key_and_that_key_takes_no_bundle() {
         use crate::testing::signed;
