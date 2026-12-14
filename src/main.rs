@@ -115,12 +115,14 @@ fn start_args(params: &Value) -> Result<(Args, Option<Wifi>), &'static str> {
         Goal::Check | Goal::Back => None,
     };
     let release = store.join(cli::DOWNLOADED);
+    // The way back needs only the tables and the loader; without a release folder they are loaded too.
+    let download = goal != Goal::Back || !release.join("tables.json").is_file();
     Ok((
         Args {
             goal,
             work: store.join("work"),
             release,
-            download: goal != Goal::Back,
+            download,
             store,
         },
         wifi,
@@ -259,5 +261,22 @@ fn main() -> ExitCode {
             eprintln!("{}", explain(TEXTS, &error));
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn back_downloads_only_without_a_release_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("backup");
+        let params = serde_json::json!({"goal": "back", "store": store.to_str().unwrap()});
+        assert!(start_args(&params).unwrap().0.download);
+        std::fs::create_dir_all(store.join(cli::DOWNLOADED)).unwrap();
+        std::fs::write(store.join(mowbite_installer::store::MARK), "").unwrap();
+        std::fs::write(store.join(cli::DOWNLOADED).join("tables.json"), "{}").unwrap();
+        assert!(!start_args(&params).unwrap().0.download);
     }
 }
