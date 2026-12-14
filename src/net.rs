@@ -399,32 +399,99 @@ impl Confirm {
         out.retain(|c| seen.insert(*c));
         Ok(out)
     }
-}
 
-impl FirstStart for Confirm {
-    async fn confirm(&self) -> Result<Option<String>> {
+    /// The candidates asked in turn; the known address first when there is one.
+    async fn ask_each<T, F, Fut>(&self, ask: F) -> Result<Asked<T>>
+    where
+        F: Fn(IpAddr, u16) -> Fut,
+        Fut: std::future::Future<Output = Result<std::result::Result<T, String>>>,
+    {
         if self.at.borrow().is_empty() {
             let found = self.candidates().await?;
             *self.at.borrow_mut() = found;
         }
         let candidates = self.at.borrow().clone();
-        let mut last = format!("{} not seen on the network yet", self.name.borrow());
-        for (addr, port) in candidates {
+        let last = format!("{} not seen on the network yet", self.name.borrow());
+        let ask = &ask;
+        Ok(ask_each(candidates, last, |addr, port| async move {
             if !reachable(addr, port).await {
-                continue;
+                return None;
             }
-            match self.ask(addr, port).await {
-                Ok(answer) => {
-                    *self.at.borrow_mut() = vec![(addr, port)];
-                    self.reached.set(Some(addr));
-                    return Ok(answer);
-                }
-                Err(e) => last = format!("{addr}: {e:#}"),
+            Some(ask(addr, port).await)
+        })
+        .await)
+    }
+
+    /// Only a proven answer keeps its address for the next questions; a refusal is shown with its address, and all
+    /// candidates are looked for again.
+    fn settle<T>(&self, asked: Asked<T>) -> std::result::Result<T, String> {
+        match asked {
+            Asked::Proven(at, answer) => {
+                *self.at.borrow_mut() = vec![at];
+                self.reached.set(Some(at.0));
+                Ok(answer)
+            }
+            Asked::Refused(addr, why) => {
+                self.at.borrow_mut().clear();
+                self.reached.set(Some(addr));
+                Err(why)
+            }
+            Asked::Nothing(last) => {
+                self.at.borrow_mut().clear();
+                self.reached.set(None);
+                Err(last)
             }
         }
-        self.at.borrow_mut().clear();
-        self.reached.set(None);
-        Ok(Some(last))
+    }
+}
+
+/// What the candidates answered: the first with the proof of this mower, else the first refusal or wrong proof (shown,
+/// but not taken for the mower), else why none answered.
+#[derive(Debug, PartialEq)]
+enum Asked<T> {
+    Proven((IpAddr, u16), T),
+    Refused(IpAddr, String),
+    Nothing(String),
+}
+
+/// Asks each candidate that takes a connection in turn, until one answers with its proof.
+async fn ask_each<T, F, Fut>(
+    candidates: Vec<(IpAddr, u16)>,
+    mut last: String,
+    mut ask: F,
+) -> Asked<T>
+where
+    F: FnMut(IpAddr, u16) -> Fut,
+    Fut: std::future::Future<Output = Option<Result<std::result::Result<T, String>>>>,
+{
+    let mut refused = None;
+    for (addr, port) in candidates {
+        match ask(addr, port).await {
+            None => {}
+            Some(Ok(Ok(answer))) => return Asked::Proven((addr, port), answer),
+            Some(Ok(Err(why))) => {
+                refused.get_or_insert((addr, why));
+            }
+            Some(Err(e)) => last = format!("{addr}: {e:#}"),
+        }
+    }
+    match refused {
+        Some((addr, why)) => Asked::Refused(addr, why),
+        None => Asked::Nothing(last),
+    }
+}
+
+impl FirstStart for Confirm {
+    async fn confirm(&self) -> Result<Option<String>> {
+        let asked = self
+            .ask_each(|addr, port| async move {
+                Ok(match self.ask(addr, port).await? {
+                    None => Ok(()),
+                    Some(why) => Err(why),
+                })
+            })
+            .await?;
+        Ok(self.settle(asked).err())
     }
 
     fn reached(&self) -> Option<IpAddr> {
@@ -437,31 +504,12 @@ impl FirstStart for Confirm {
     }
 
     async fn kernel(&self) -> Result<std::result::Result<KernelSeen, String>> {
-        if self.at.borrow().is_empty() {
-            let found = self.candidates().await?;
-            *self.at.borrow_mut() = found;
-        }
-        let candidates = self.at.borrow().clone();
-        let mut last = format!("{} not seen on the network yet", self.name.borrow());
-        for (addr, port) in candidates {
-            if !reachable(addr, port).await {
-                continue;
-            }
-            match self.ask_kernel(addr, port).await {
-                Ok(answer) => {
-                    *self.at.borrow_mut() = vec![(addr, port)];
-                    self.reached.set(Some(addr));
-                    return Ok(match answer {
-                        Ok(seen) => seen.map_err(|e| format!("{e:#}")),
-                        Err(why) => Err(why),
-                    });
-                }
-                Err(e) => last = format!("{addr}: {e:#}"),
-            }
-        }
-        self.at.borrow_mut().clear();
-        self.reached.set(None);
-        Ok(Err(last))
+        let asked = self
+            .ask_each(|addr, port| self.ask_kernel(addr, port))
+            .await?;
+        Ok(self
+            .settle(asked)
+            .and_then(|seen| seen.map_err(|e| format!("{e:#}"))))
     }
 
     async fn request(&self, method: &str) -> Result<Option<String>> {
@@ -537,6 +585,46 @@ mod tests {
             ),
             "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
         );
+    }
+
+    // A device with a wrong proof is shown, but the next candidate is asked and the mower found there.
+    #[tokio::test]
+    async fn a_candidate_with_a_wrong_proof_is_not_taken_for_the_mower() {
+        let other: IpAddr = "192.168.1.20".parse().unwrap();
+        let mower: IpAddr = "192.168.1.21".parse().unwrap();
+        let none: IpAddr = "192.168.1.22".parse().unwrap();
+        let asked = ask_each(
+            vec![(none, 1883), (other, 1883), (mower, 1883)],
+            "not seen".into(),
+            |addr, _| async move {
+                if addr == none {
+                    None
+                } else if addr == other {
+                    Some(Ok(Err("an answer without the proof of this mower".into())))
+                } else {
+                    Some(Ok(Ok(())))
+                }
+            },
+        )
+        .await;
+        assert_eq!(asked, Asked::Proven((mower, 1883), ()));
+        let asked = ask_each(
+            vec![(other, 1883), (mower, 1883)],
+            "not seen".into(),
+            |addr, _| async move {
+                if addr == other {
+                    Some(Ok(Err::<(), _>("BUSY: writing".into())))
+                } else {
+                    Some(Err(anyhow::anyhow!("timeout")))
+                }
+            },
+        )
+        .await;
+        assert_eq!(asked, Asked::Refused(other, "BUSY: writing".into()));
+        let asked =
+            ask_each::<(), _, _>(vec![(none, 1883)], "not seen".into(), |_, _| async { None })
+                .await;
+        assert_eq!(asked, Asked::Nothing("not seen".into()));
     }
 
     /// The proof as the mower makes it: json.dumps(sort_keys=True, separators=(",", ":")).
