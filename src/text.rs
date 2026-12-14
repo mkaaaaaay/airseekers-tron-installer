@@ -1381,7 +1381,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                     };
                     owner.say(&why);
                     if !choose(&mut driver, inputs, owner.back(&why, true), typed)? {
-                        return Ok(false);
+                        return leave(&mut driver, owner);
                     }
                     waiting_since = None;
                 }
@@ -2153,6 +2153,20 @@ mod tests {
         assert!(said.contains(crate::cli::SHEET));
         let size = word("frame.backup_size").split('{').next().unwrap();
         assert_eq!(said.matches(size).count(), 1, "{said}");
+    }
+
+    // Back in USB mode without a choice of the owner: the run ends with its last words, not in silence.
+    #[tokio::test(start_paused = true)]
+    async fn back_in_usb_without_a_choice_ends_the_run() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        let mut seen = vec![false; 300];
+        seen.push(true);
+        *fake.seen.borrow_mut() = seen;
+        let owner = Script::agreeing();
+        let never = vec![Some("not found".to_string()); 1000];
+        assert!(!go(&mut w, &fake, &owner, never).await.unwrap());
+        assert_eq!(owner.ended.borrow().len(), 1, "{:?}", owner.ended.borrow());
     }
 
     #[tokio::test(start_paused = true)]
