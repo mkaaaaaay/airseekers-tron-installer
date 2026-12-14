@@ -849,6 +849,15 @@ const FRAME: &[(&str, &str, &str)] = &[
         "The mower is not in USB mode yet. Is the cable still in?",
     ),
     (
+        "frame.kernel_usb_missed",
+        "Der Mäher ist in 20 Minuten nicht im USB-Modus angekommen. Am Kern ist nichts geschrieben, der Hersteller-Kern \
+         bleibt. Prüfe das Kabel, schalte den Mäher aus und ein und starte den Installer später erneut mit demselben \
+         Ordner.",
+        "The mower did not arrive in USB mode within 20 minutes. Nothing of the kernel is written, the vendor kernel \
+         stays. Check the cable, switch the mower off and on, and start the installer again later with the same \
+         folder.",
+    ),
+    (
         "frame.kernel_start",
         "Der neue Kern ist eingespielt und geprüft. Der Mäher startet damit.",
         "The new kernel is written and checked. The mower starts with it.",
@@ -1038,8 +1047,9 @@ pub async fn run<M: Mower, F: FirstStart>(
     let log = FileLog::new(store);
     let mut waiting_since: Option<Instant> = None;
     // The kernel step asked the mower into USB mode once, and since when it waits for it.
-    let mut asked_usb = false;
-    let mut usb_since: Option<Instant> = None;
+    // When the mower was asked for USB mode, and whether the owner was told it is not there yet.
+    let mut usb_asked: Option<tokio::time::Instant> = None;
+    let mut usb_hinted = false;
     // Where the mower answered its first start.
     let mut found: Option<IpAddr> = None;
     let leave = |driver: &mut Driver<'_, M>, owner: &dyn Owner| -> Result<bool> {
@@ -1226,23 +1236,31 @@ pub async fn run<M: Mower, F: FirstStart>(
                 driver.kernel_probed(passed)?;
             }
             Next::UsbMode => {
-                if !asked_usb {
-                    owner.waits(word("frame.kernel_usb"));
-                    if let Some(why) = first.request("host.usb_mode").await? {
-                        log.info("usb_mode_refused", &why);
-                        owner.end(
-                            false,
-                            &word("frame.kernel_usb_refused").replace("{why}", &why),
-                            &[],
-                        );
-                        return Ok(false);
+                let asked = match usb_asked {
+                    Some(asked) => asked,
+                    None => {
+                        owner.waits(word("frame.kernel_usb"));
+                        if let Some(why) = first.request("host.usb_mode").await? {
+                            log.info("usb_mode_refused", &why);
+                            owner.end(
+                                false,
+                                &word("frame.kernel_usb_refused").replace("{why}", &why),
+                                &[],
+                            );
+                            return Ok(false);
+                        }
+                        *usb_asked.insert(tokio::time::Instant::now())
                     }
-                    asked_usb = true;
-                    usb_since = Some(Instant::now());
-                }
-                if usb_since.is_some_and(|t| t.elapsed() >= NOT_FOUND_HINT) {
+                };
+                if !usb_hinted && asked.elapsed() >= NOT_FOUND_HINT {
                     owner.say(word("frame.kernel_usb_wait"));
-                    usb_since = None;
+                    usb_hinted = true;
+                }
+                // Nothing of the kernel is written before the mower is on USB: the vendor kernel stays.
+                if asked.elapsed() >= NETWORK_WAIT {
+                    log.info("usb_mode_missed", &format!("{} s", NETWORK_WAIT.as_secs()));
+                    owner.end(false, word("frame.kernel_usb_missed"), &[]);
+                    return Ok(false);
                 }
                 tokio::time::sleep(LOOK).await;
             }
@@ -1803,6 +1821,64 @@ mod tests {
                 .borrow()
                 .iter()
                 .any(|t| t.contains("UNAUTHORIZED: login"))
+        );
+    }
+
+    /// As KernelFirst, but the mower never arrives in USB mode after host.usb_mode.
+    struct NoUsb<'a>(KernelFirst<'a>);
+
+    impl FirstStart for NoUsb<'_> {
+        async fn confirm(&self) -> Result<Option<String>> {
+            self.0.confirm().await
+        }
+        async fn kernel(&self) -> Result<std::result::Result<crate::net::KernelSeen, String>> {
+            self.0.kernel().await
+        }
+        async fn request(&self, method: &str) -> Result<Option<String>> {
+            let answer = self.0.request(method).await;
+            if method == "host.usb_mode" {
+                *self.0.fake.absent.borrow_mut() = true;
+            }
+            answer
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn usb_mode_never_reached_ends_the_run_with_the_vendor_kernel() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        *fake.findings.borrow_mut() = vec![Finding::Offer {
+            code: "fake.kernel".into(),
+            details: "6.12.69-10-mowbite".into(),
+        }];
+        let first = NoUsb(KernelFirst {
+            fake: &fake,
+            probe: None,
+            reports: RefCell::new(vec![seen(false, &[]), Err("gone".into()), seen(true, &[])]),
+            requests: RefCell::default(),
+        });
+        let owner = Offered(Script::agreeing(), true);
+        let ok = run(
+            &fake,
+            &mut w.store,
+            &w.work,
+            &w.tables,
+            &w.base,
+            &mut w.inputs,
+            Goal::Install,
+            &first,
+            &owner,
+            &Bar::new(&[]),
+            &w.cancel,
+            &mut Gast,
+        )
+        .await
+        .unwrap();
+        assert!(!ok);
+        assert_eq!(fake.ran("write_kernel"), 0);
+        assert_eq!(
+            *owner.0.ended.borrow(),
+            [word("frame.kernel_usb_missed").to_owned()]
         );
     }
 
