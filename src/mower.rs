@@ -320,8 +320,15 @@ pub trait Mower {
         inputs: &Inputs,
         ctx: &mut Ctx<'_>,
     ) -> Result<WritePlan>;
-    /// Writes plan.image into plan.partition only, reads it back and restarts when the sha256 matches.
-    async fn write(&self, dev: Self::Device, plan: &WritePlan, ctx: &mut Ctx<'_>) -> Result<()>;
+    /// Writes plan.image into plan.partition and what plan.also lists, reads it back and restarts when the sha256
+    /// matches. Other areas an earlier install changed may go back to the backup first.
+    async fn write(
+        &self,
+        dev: Self::Device,
+        backup: &Backup,
+        plan: &WritePlan,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<()>;
     async fn start_seen(&self) -> Result<StartSeen>;
     /// Checks that the backup belongs to this device, then writes back what this folder wrote.
     async fn back(&self, dev: Self::Device, backup: &Backup, ctx: &mut Ctx<'_>) -> Result<()>;

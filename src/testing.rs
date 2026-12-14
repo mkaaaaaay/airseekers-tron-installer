@@ -130,7 +130,7 @@ impl Mower for Fake {
             also: Vec::new(),
         })
     }
-    async fn write(&self, _: (), _: &WritePlan, _: &mut Ctx<'_>) -> Result<()> {
+    async fn write(&self, _: (), _: &Backup, _: &WritePlan, _: &mut Ctx<'_>) -> Result<()> {
         self.calls.borrow_mut().push("write");
         if *self.fail_write.borrow() {
             bail!("the cable came off");

@@ -310,6 +310,13 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "Writing MowBite OS to the Tron. Then the installer reads it all back to check it; the bar counts both.",
     ),
     (
+        "tron.write_vendor_kernel",
+        "Auf der Tron liegt noch ein Kern einer früheren Installation. Zuerst wird der gesicherte Kern des \
+         Herstellers zurückgeschrieben und zurückgelesen.",
+        "The Tron still holds a kernel of an earlier install. First the saved vendor kernel is written back and \
+         read back.",
+    ),
+    (
         "tron.write_back",
         "Das Hersteller-System wird zurück auf die Tron geschrieben. Danach liest der Installer alles zur Prüfung \
          zurück; der Balken zählt beides.",

@@ -392,7 +392,11 @@ impl<'m, M: Mower> Driver<'m, M> {
         let (result, after) = match self.run.goal {
             Goal::Install => {
                 let plan = self.run.plan.as_ref().expect("made at Prepare");
-                (self.mower.write(dev, plan, ctx).await, Step::FirstStart)
+                let backup = self.run.backup.as_ref().expect("the backup of this mower");
+                (
+                    self.mower.write(dev, backup, plan, ctx).await,
+                    Step::FirstStart,
+                )
             }
             Goal::Back => {
                 let backup = self.run.backup.as_ref().expect("the backup of this mower");
