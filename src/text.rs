@@ -1046,7 +1046,6 @@ pub async fn run<M: Mower, F: FirstStart>(
     };
     let log = FileLog::new(store);
     let mut waiting_since: Option<Instant> = None;
-    // The kernel step asked the mower into USB mode once, and since when it waits for it.
     // When the mower was asked for USB mode, and whether the owner was told it is not there yet.
     let mut usb_asked: Option<tokio::time::Instant> = None;
     let mut usb_hinted = false;
@@ -1224,7 +1223,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                     }
                     let waited = since.elapsed();
                     if waited >= KERNEL_HANG && !hinted {
-                        owner.say(word("frame.kernel_hang"));
+                        owner.waits(word("frame.kernel_hang"));
                         hinted = true;
                     }
                     if waited >= NETWORK_WAIT {
@@ -1253,7 +1252,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                     }
                 };
                 if !usb_hinted && asked.elapsed() >= NOT_FOUND_HINT {
-                    owner.say(word("frame.kernel_usb_wait"));
+                    owner.waits(word("frame.kernel_usb_wait"));
                     usb_hinted = true;
                 }
                 // Nothing of the kernel is written before the mower is on USB: the vendor kernel stays.
@@ -1311,7 +1310,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                 }
                 waiting_since = None;
             }
-            Next::SwitchOffAndOn => owner.say(word("frame.switch_off_on")),
+            Next::SwitchOffAndOn => owner.waits(word("frame.switch_off_on")),
             Next::Network => {
                 let mut shown = word("frame.network").to_owned();
                 owner.waits(&shown);
@@ -1405,9 +1404,12 @@ pub async fn run<M: Mower, F: FirstStart>(
                 }
             }
             Next::Stopped(findings) => {
-                owner.say(word("frame.cannot_install"));
-                show(owner, texts, &findings);
-                return leave(&mut driver, owner);
+                // What stopped it goes into the last words, not only into the log.
+                let more: Vec<String> = std::iter::once(word("frame.cannot_install").to_owned())
+                    .chain(lines(texts, &findings))
+                    .collect();
+                owner.end(false, stopped(driver.leave()?), &more);
+                return Ok(false);
             }
             Next::Checked(findings) => {
                 owner.say(word("frame.checked"));
@@ -2324,6 +2326,10 @@ mod tests {
         }];
         let owner = Script::default();
         assert!(!go(&mut w, &fake, &owner, vec![]).await.unwrap());
+        // The page shows only the last words: what stopped it is among them.
+        let ended = owner.ended.borrow().join("\n");
+        assert!(ended.contains(word("frame.cannot_install")), "{ended}");
+        assert!(ended.ends_with("tron.table_unknown"), "{ended}");
         let first = Confirms::new(vec![]);
         let back = start(&mut w, &fake, &owner, Goal::Back, &first).await;
         assert!(!back.unwrap());
