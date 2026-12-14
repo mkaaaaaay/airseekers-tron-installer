@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "mowbite-installer"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "ext4-view",
