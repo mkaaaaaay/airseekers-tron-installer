@@ -42,6 +42,27 @@ pub enum Back {
     OtherWifi,
 }
 
+/// What the owner may choose after a write that did not end or a start that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Only going back: a run started for the way back has no base system and no inputs to write with.
+    Back,
+    Again,
+    /// Writing again with another Wi-Fi as well.
+    AgainOrWifi,
+}
+
+impl Offer {
+    /// For a run started with goal; wifi: another Wi-Fi fits the moment.
+    fn of(goal: Goal, wifi: bool) -> Self {
+        match goal {
+            Goal::Back => Offer::Back,
+            _ if wifi => Offer::AgainOrWifi,
+            _ => Offer::Again,
+        }
+    }
+}
+
 /// What the frame asks the owner beyond the answers of a question.
 pub trait Typed {
     /// Another Wi-Fi for the mower, after a failed start.
@@ -91,9 +112,8 @@ pub trait Owner {
     fn offer(&self, ask: &Ask) -> bool {
         self.agree(ask)
     }
-    /// why: what did not end or start. None when no answer can come; other_wifi: writing again with another Wi-Fi
-    /// is on offer.
-    fn back(&self, why: &str, other_wifi: bool) -> Option<Back>;
+    /// why: what did not end or start. None when no answer can come; offer: what may be chosen beside going back.
+    fn back(&self, why: &str, offer: Offer) -> Option<Back>;
     /// true when the owner plugged the cable in again and wants to go on.
     fn again(&self) -> bool;
     /// What the run waits for now.
@@ -192,21 +212,21 @@ impl Owner for Terminal {
         line().is_some_and(|l| l.eq_ignore_ascii_case("yes") || l.eq_ignore_ascii_case("ja"))
     }
 
-    fn back(&self, why: &str, other_wifi: bool) -> Option<Back> {
+    fn back(&self, why: &str, offer: Offer) -> Option<Back> {
         loop {
             print!(
                 "{why} {} ",
-                word(if other_wifi {
-                    "frame.write_wifi_or_back_keys"
-                } else {
-                    "frame.write_or_back_keys"
+                word(match offer {
+                    Offer::Back => "frame.back_keys",
+                    Offer::Again => "frame.write_or_back_keys",
+                    Offer::AgainOrWifi => "frame.write_wifi_or_back_keys",
                 })
             );
             let _ = std::io::stdout().flush();
             match line()?.as_str() {
-                "w" => return Some(Back::Again),
+                "w" if offer != Offer::Back => return Some(Back::Again),
                 "b" => return Some(Back::Vendor),
-                "n" if other_wifi => return Some(Back::OtherWifi),
+                "n" if offer == Offer::AgainOrWifi => return Some(Back::OtherWifi),
                 _ => {}
             }
         }
@@ -657,6 +677,11 @@ const FRAME: &[(&str, &str, &str)] = &[
         "frame.back_not_finished",
         "Das Zurückschreiben des Hersteller-Systems wurde nicht fertig.",
         "Writing the vendor system back did not finish.",
+    ),
+    (
+        "frame.back_keys",
+        "Zurück zum Hersteller-System (b)?",
+        "Go back to the vendor system (b)?",
     ),
     (
         "frame.write_or_back_keys",
@@ -1303,8 +1328,10 @@ pub async fn run<M: Mower, F: FirstStart>(
                 driver.kernel_started()?;
             }
             Next::WriteOrBack => {
-                let goal = driver.run.goal;
-                let chosen = owner.back(word(back_question(goal)), goal == Goal::Install);
+                let chosen = owner.back(
+                    word(back_question(driver.run.goal)),
+                    Offer::of(goal, driver.run.goal == Goal::Install),
+                );
                 if !choose(&mut driver, inputs, chosen, typed)? {
                     return leave(&mut driver, owner);
                 }
@@ -1397,7 +1424,12 @@ pub async fn run<M: Mower, F: FirstStart>(
                         None => word("frame.back_in_usb").to_owned(),
                     };
                     owner.say(&why);
-                    if !choose(&mut driver, inputs, owner.back(&why, true), typed)? {
+                    if !choose(
+                        &mut driver,
+                        inputs,
+                        owner.back(&why, Offer::of(goal, true)),
+                        typed,
+                    )? {
                         return leave(&mut driver, owner);
                     }
                     waiting_since = None;
@@ -1546,6 +1578,7 @@ mod tests {
         said: RefCell<Vec<String>>,
         yes: Cell<bool>,
         backs: RefCell<Vec<Back>>,
+        offers: RefCell<Vec<Offer>>,
         agains: RefCell<Vec<bool>>,
         /// What the owner does while the mower is looked for, once.
         help: Cell<Option<Help>>,
@@ -1569,7 +1602,8 @@ mod tests {
             self.said.borrow_mut().extend(ask.findings.iter().cloned());
             self.yes.get()
         }
-        fn back(&self, why: &str, _: bool) -> Option<Back> {
+        fn back(&self, why: &str, offer: Offer) -> Option<Back> {
+            self.offers.borrow_mut().push(offer);
             self.say(why);
             let mut backs = self.backs.borrow_mut();
             (!backs.is_empty()).then(|| backs.remove(0))
@@ -1682,8 +1716,8 @@ mod tests {
             self.0.say(&ask.text);
             self.1
         }
-        fn back(&self, why: &str, other_wifi: bool) -> Option<Back> {
-            self.0.back(why, other_wifi)
+        fn back(&self, why: &str, offer: Offer) -> Option<Back> {
+            self.0.back(why, offer)
         }
         fn end(&self, ok: bool, text: &str, more: &[String]) {
             self.0.end(ok, text, more)
@@ -2129,6 +2163,7 @@ mod tests {
         owner.backs.borrow_mut().push(Back::OtherWifi);
         let not_yet = vec![Some("not found".to_string()); 5];
         assert!(go(&mut w, &fake, &owner, not_yet).await.unwrap());
+        assert_eq!(*owner.offers.borrow(), [Offer::AgainOrWifi]);
         assert_eq!(w.inputs.wifi.name, "Gast");
         assert_eq!(w.inputs.wifi.key.expose(), "anderes123");
         assert!(w.inputs.wifi.hidden);
@@ -2291,11 +2326,13 @@ mod tests {
                 .any(|s| s.contains(word("frame.nothing_written")))
         );
         // The owner starts "back" now: no question whether to touch an untouched mower, straight to the choice.
+        // Writing again is not on offer: this run has no base system and no inputs.
         owner.backs.borrow_mut().push(Back::Vendor);
         let first = Confirms::new(vec![]);
         let back = start(&mut w, &fake, &owner, Goal::Back, &first).await;
         assert!(back.unwrap());
         assert_eq!(fake.ran("back"), 1);
+        assert_eq!(*owner.offers.borrow(), [Offer::Back]);
     }
 
     #[tokio::test(start_paused = true)]

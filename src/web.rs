@@ -4,7 +4,7 @@
 
 use crate::run::{Goal, Step};
 use crate::secret::Secret;
-use crate::text::{Ask, Back, Help, NotFound, Owner, not_found_lines, word};
+use crate::text::{Ask, Back, Help, NotFound, Offer, Owner, not_found_lines, word};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -890,24 +890,24 @@ impl Owner for PageOwner {
         self.yes_no(ask)
     }
 
-    fn back(&self, why: &str, other_wifi: bool) -> Option<Back> {
+    fn back(&self, why: &str, offer: Offer) -> Option<Back> {
         let text = match self.error.borrow_mut().take() {
             Some(error) => format!("{why} {error}"),
             None => why.to_owned(),
         };
-        let mut answers = vec![
-            Self::answer(
-                "back",
-                word("frame.answer_back"),
-                Some(word("frame.hint_back")),
-            ),
-            Self::answer(
+        let mut answers = vec![Self::answer(
+            "back",
+            word("frame.answer_back"),
+            Some(word("frame.hint_back")),
+        )];
+        if offer != Offer::Back {
+            answers.push(Self::answer(
                 "write",
                 word("frame.answer_write_again"),
                 Some(word("frame.hint_write_again")),
-            ),
-        ];
-        if other_wifi {
+            ));
+        }
+        if offer == Offer::AgainOrWifi {
             answers.push(Self::answer(
                 "wifi",
                 word("frame.answer_other_wifi"),
@@ -1305,6 +1305,21 @@ mod tests {
                 .unwrap()
                 .contains("anderes123")
         );
+    }
+
+    // A run started for the way back offers no writing again: an answer "write" does not count there.
+    #[test]
+    fn the_way_back_offers_only_going_back() {
+        let shared = Arc::new(Shared::default());
+        let owner = PageOwner::new(shared.clone(), Goal::Back, &[]);
+        for answer in ["write", "back"] {
+            shared.push(Input::Answer {
+                question: 1,
+                answer: answer.into(),
+                fields: Value::Null,
+            });
+        }
+        assert_eq!(owner.back("cut off", Offer::Back), Some(Back::Vendor));
     }
 
     #[test]
