@@ -680,8 +680,8 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.back_keys",
-        "Zurück zum Hersteller-System (b)?",
-        "Go back to the vendor system (b)?",
+        "Zurück zum Original-System (b)?",
+        "Go back to the original system (b)?",
     ),
     (
         "frame.write_or_back_keys",
@@ -875,12 +875,11 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.kernel_usb_missed",
-        "Der Mäher ist in 20 Minuten nicht im USB-Modus angekommen. Am Kern ist nichts geschrieben, der Hersteller-Kern \
-         bleibt. Prüfe das Kabel, schalte den Mäher aus und ein und starte den Installer später erneut mit demselben \
-         Ordner.",
-        "The mower did not arrive in USB mode within 20 minutes. Nothing of the kernel is written, the vendor kernel \
-         stays. Check the cable, switch the mower off and on, and start the installer again later with the same \
-         folder.",
+        "Der Mäher hat innerhalb von 20 Minuten nicht in den USB-Modus gewechselt. Es wurde nichts geändert – der \
+         Original-Kernel bleibt erhalten. Prüfe das Kabel, starte den Mäher neu und führe den Installer danach erneut \
+         mit demselben Ordner aus.",
+        "The mower did not switch to USB mode within 20 minutes. Nothing was changed – the original kernel stays. \
+         Check the cable, restart the mower and then run the installer again with the same folder.",
     ),
     (
         "frame.kernel_start",
