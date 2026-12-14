@@ -163,6 +163,9 @@ impl Mower for Fake {
     fn kernel_offer(&self) -> Option<&'static str> {
         Some("fake.kernel")
     }
+    fn kernel_checks(&self) -> &'static [&'static str] {
+        &["fake_check"]
+    }
     async fn write_kernel(&self, _: (), _: &Backup, _: &Inputs, _: &mut Ctx<'_>) -> Result<()> {
         self.calls.borrow_mut().push("write_kernel");
         Ok(())

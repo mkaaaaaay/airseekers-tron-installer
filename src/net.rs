@@ -88,11 +88,23 @@ pub struct KernelSeen {
     pub release: String,
     /// The MowBite kernel runs, not the vendor's.
     pub own: bool,
-    /// Checks the mower reports missing, and the watchdog unless it reports it ok.
+    /// Checks the mower does not report ok, and the watchdog when it reports none.
     pub failed: Vec<String>,
+    /// Every check the mower reports.
+    pub checked: Vec<String>,
 }
 
 impl KernelSeen {
+    /// Counts each of `checks` the mower did not report as failed: a host that leaves one out did not see it.
+    pub fn require(&mut self, checks: &[&str]) {
+        for name in checks {
+            if !self.checked.iter().any(|c| c == name) && !self.failed.iter().any(|f| f == name) {
+                self.failed.push((*name).to_owned());
+            }
+        }
+        self.failed.sort();
+    }
+
     /// The kernel of `release` runs with all checks passed.
     pub fn passed(&self, release: Option<&str>) -> bool {
         self.own && self.failed.is_empty() && release == Some(self.release.as_str())
@@ -155,22 +167,20 @@ pub fn judge_kernel(answer: &Value, key: &[u8], challenge: &str) -> Result<Kerne
         other => bail!("kernel kind {other:?}"),
     };
     let checks = checks.as_object().context("checks is no object")?;
-    let mut failed: Vec<String> = checks
+    // Only "ok" passes: another word, or a value that is no text, is a check that did not pass.
+    let failed = checks
         .iter()
-        .filter(|(_, v)| v.as_str() == Some("missing"))
+        .filter(|(_, v)| v.as_str() != Some("ok"))
         .map(|(k, _)| k.clone())
         .collect();
-    if checks.get("watchdog").and_then(Value::as_str) != Some("ok")
-        && !failed.iter().any(|k| k == "watchdog")
-    {
-        failed.push("watchdog".into());
-    }
-    failed.sort();
-    Ok(KernelSeen {
+    let mut seen = KernelSeen {
         release,
         own,
         failed,
-    })
+        checked: checks.keys().cloned().collect(),
+    };
+    seen.require(&["watchdog"]);
+    Ok(seen)
 }
 
 /// Ok(None) when the mower took the call, Ok(Some(reason: message)) when it refused it.
@@ -544,7 +554,7 @@ mod tests {
         let seen = judge_kernel(&answer, key, "c1").unwrap();
         assert_eq!(seen.release, "6.12.69-10-mowbite");
         assert!(seen.own);
-        assert_eq!(seen.failed, ["modem"]);
+        assert_eq!(seen.failed, ["modem", "npu"]);
         assert!(!seen.passed(Some("6.12.69-10-mowbite")));
         let mut fine = seen.clone();
         fine.failed.clear();
@@ -564,6 +574,23 @@ mod tests {
         let seen = judge_kernel(&answer, key, "c1").unwrap();
         assert!(!seen.own);
         assert_eq!(seen.failed, ["watchdog"]);
+        // A word other than ok, a value that is no text and a check left out all fail the trial.
+        let proven = |checks: Value| {
+            let kernel = json!({"release": "6.12.69-10-mowbite", "kind": "mowbite"});
+            let report = canonical(&json!({"kernel": kernel, "checks": checks})).unwrap();
+            let answer = json!({"result": {"kernel": kernel, "checks": checks,
+                "kernel_proof": hmac_sha256(key, format!("c1:{report}").as_bytes())}});
+            judge_kernel(&answer, key, "c1").unwrap()
+        };
+        let seen = proven(json!({"mcu": "error", "cameras": 1, "wlan": "ok", "watchdog": "ok"}));
+        assert_eq!(seen.failed, ["cameras", "mcu"]);
+        assert!(!seen.passed(Some("6.12.69-10-mowbite")));
+        let mut seen = proven(json!({"wlan": "ok", "watchdog": "ok"}));
+        assert!(seen.passed(Some("6.12.69-10-mowbite")));
+        seen.require(&["mcu", "wlan"]);
+        assert_eq!(seen.failed, ["mcu"]);
+        assert!(!seen.passed(Some("6.12.69-10-mowbite")));
+        assert_eq!(proven(json!({})).failed, ["watchdog"]);
         assert!(canonical(&json!({"release": "ä"})).is_err());
     }
 }

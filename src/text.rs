@@ -854,6 +854,30 @@ const FRAME: &[(&str, &str, &str)] = &[
         "The new kernel is written and checked. The mower starts with it.",
     ),
     (
+        "frame.kernel_start_failed",
+        "Der neue Kern ist fest eingespielt, aber der Start damit ist nicht in Ordnung: {problem} Starte den \
+         Installer mit demselben Ordner erneut, dann prüft er noch einmal. Mit „Zurück“ schreibt er den Werksstand \
+         des Mähers zurück. Bitte melde das.",
+        "The new kernel is written for good, but the start with it is not in order: {problem} Start the installer \
+         again with the same folder and it checks once more. With \"Back\" it writes the factory state of the \
+         mower back. Please report it.",
+    ),
+    (
+        "frame.kernel_start_vendor",
+        "Der Mäher läuft mit dem Hersteller-Kern.",
+        "The mower runs with the vendor kernel.",
+    ),
+    (
+        "frame.kernel_start_missing",
+        "Es fehlt: {failed}.",
+        "This is missing: {failed}.",
+    ),
+    (
+        "frame.kernel_start_other",
+        "Statt des Kerns {want} läuft {seen}.",
+        "Instead of the kernel {want}, {seen} runs.",
+    ),
+    (
         "frame.kernel_kept",
         "Der Mäher läuft mit dem Hersteller-Kern. Was nur mit dem neuen Kern geht, zeigt die App als nicht \
          verfügbar.",
@@ -873,16 +897,30 @@ pub fn word(code: &str) -> &str {
 }
 
 /// The text of a code, or the code when the module has none.
-/// What is wrong with a kernel report that did not pass, for the owner.
-fn kernel_problem(seen: &crate::net::KernelSeen, release: Option<&str>) -> String {
+/// What is wrong with a kernel report that did not pass, for the owner: on trial the vendor kernel stays, once
+/// `written` the new kernel is the one the mower starts.
+fn kernel_problem(seen: &crate::net::KernelSeen, release: Option<&str>, written: bool) -> String {
+    let (vendor, other, missing) = if written {
+        (
+            "frame.kernel_start_vendor",
+            "frame.kernel_start_other",
+            "frame.kernel_start_missing",
+        )
+    } else {
+        (
+            "frame.kernel_fell_back",
+            "frame.kernel_other_release",
+            "frame.kernel_checks_failed",
+        )
+    };
     if !seen.own {
-        word("frame.kernel_fell_back").to_owned()
+        word(vendor).to_owned()
     } else if seen.failed.is_empty() {
-        word("frame.kernel_other_release")
+        word(other)
             .replace("{want}", release.unwrap_or("-"))
             .replace("{seen}", &seen.release)
     } else {
-        word("frame.kernel_checks_failed").replace("{failed}", &seen.failed.join(", "))
+        word(missing).replace("{failed}", &seen.failed.join(", "))
     }
 }
 
@@ -1152,7 +1190,8 @@ pub async fn run<M: Mower, F: FirstStart>(
                 let mut hinted = false;
                 let passed = loop {
                     match first.kernel().await? {
-                        Ok(seen) if gone => {
+                        Ok(mut seen) if gone => {
+                            seen.require(mower.kernel_checks());
                             log.info(
                                 "kernel_probe_seen",
                                 &format!(
@@ -1162,7 +1201,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                             );
                             let passed = seen.passed(release.as_deref());
                             if !passed {
-                                owner.say(&kernel_problem(&seen, release.as_deref()));
+                                owner.say(&kernel_problem(&seen, release.as_deref(), false));
                             }
                             break passed;
                         }
@@ -1213,7 +1252,8 @@ pub async fn run<M: Mower, F: FirstStart>(
                 let since = tokio::time::Instant::now();
                 loop {
                     match first.kernel().await? {
-                        Ok(seen) => {
+                        Ok(mut seen) => {
+                            seen.require(mower.kernel_checks());
                             log.info(
                                 "kernel_start_seen",
                                 &format!(
@@ -1221,8 +1261,17 @@ pub async fn run<M: Mower, F: FirstStart>(
                                     seen.release, seen.own, seen.failed
                                 ),
                             );
+                            // The kernel is written: a start that is not in order is no finished install. The
+                            // run stays at this step, so the next start of the installer looks again.
                             if !seen.passed(release.as_deref()) {
-                                owner.say(&kernel_problem(&seen, release.as_deref()));
+                                let problem = kernel_problem(&seen, release.as_deref(), true);
+                                owner.end(
+                                    false,
+                                    &word("frame.kernel_start_failed")
+                                        .replace("{problem}", &problem),
+                                    &[],
+                                );
+                                return Ok(false);
                             }
                             break;
                         }
@@ -1595,6 +1644,7 @@ mod tests {
             .into(),
             own,
             failed: failed.iter().map(|f| f.to_string()).collect(),
+            checked: vec!["fake_check".into(), "watchdog".into()],
         })
     }
 
@@ -1754,6 +1804,74 @@ mod tests {
                 .iter()
                 .any(|t| t.contains("UNAUTHORIZED: login"))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_not_in_order_after_the_kernel_write_is_no_finished_install() {
+        let mut other = seen(true, &[]).unwrap();
+        other.release = "6.12.69-9-mowbite".into();
+        for (after_write, text) in [
+            (seen(false, &[]), "frame.kernel_start_vendor"),
+            (seen(true, &["x"]), "frame.kernel_start_missing"),
+            (Ok(other), "frame.kernel_start_other"),
+        ] {
+            let mut w = World::new();
+            let fake = Fake::default();
+            let first = KernelFirst {
+                fake: &fake,
+                probe: None,
+                reports: RefCell::new(vec![
+                    seen(false, &[]),
+                    Err("gone".into()),
+                    seen(true, &[]),
+                    after_write,
+                ]),
+                requests: RefCell::default(),
+            };
+            let (ok, owner) = kernel_run(true, &first, &mut w).await;
+            assert!(!ok, "{text}");
+            assert_eq!(fake.ran("write_kernel"), 1);
+            {
+                let ended = owner.0.ended.borrow();
+                let start = word(text).split('{').next().unwrap();
+                assert!(ended.iter().any(|t| t.contains(start)), "{ended:?}");
+                let stays = word("frame.kernel_fell_back").rsplit(". ").next().unwrap();
+                let said = owner.0.said.borrow();
+                assert!(
+                    !ended.iter().chain(said.iter()).any(|t| t.contains(stays)),
+                    "{stays}"
+                );
+            }
+            // The next start of the installer looks at the mower again, and a good start ends the install.
+            let first = KernelFirst {
+                fake: &fake,
+                probe: None,
+                reports: RefCell::new(vec![seen(true, &[])]),
+                requests: RefCell::default(),
+            };
+            let (ok, _) = kernel_run(true, &first, &mut w).await;
+            assert!(ok, "{text}");
+            assert_eq!((fake.ran("write"), fake.ran("write_kernel")), (1, 1));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trial_that_leaves_out_a_check_of_the_mower_keeps_the_vendor_kernel() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        let mut lacking = seen(true, &[]).unwrap();
+        lacking.checked = vec!["watchdog".into()];
+        let first = KernelFirst {
+            fake: &fake,
+            probe: None,
+            reports: RefCell::new(vec![Err("gone".into()), Ok(lacking)]),
+            requests: RefCell::default(),
+        };
+        let (ok, owner) = kernel_run(true, &first, &mut w).await;
+        assert!(ok);
+        assert_eq!(fake.ran("write_kernel"), 0);
+        let said = owner.0.said.borrow();
+        assert!(said.iter().any(|t| t.contains("fake_check")), "{said:?}");
     }
 
     /// Another Wi-Fi when asked; an install after a check goes on with the inputs of the world.

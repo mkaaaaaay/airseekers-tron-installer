@@ -338,6 +338,10 @@ pub trait Mower {
     fn kernel_offer(&self) -> Option<&'static str> {
         None
     }
+    /// Checks the host of this mower has to report ok in a start of the new kernel, beside the watchdog.
+    fn kernel_checks(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// After a passed trial start: the new kernel becomes the one the device starts, the old one its way out.
     async fn write_kernel(
         &self,

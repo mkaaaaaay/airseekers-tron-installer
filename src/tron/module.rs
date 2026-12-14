@@ -22,6 +22,8 @@ const KERNEL_AREAS_CHANGED: &str = "tron.kernel_areas_changed";
 const KERNEL_NOT_TRIED: &str = "tron.kernel_not_tried";
 /// The offer of the MowBite kernel; its details name the release, its question is "tron.kernel_offer_ask".
 pub const KERNEL_OFFER: &str = "tron.kernel_offer";
+/// The checks of platform/tron/kernel/checks.json of MowBite OS: what every Tron has bound after a start.
+const KERNEL_CHECKS: [&str; 5] = ["cameras", "mcu", "npu", "watchdog", "wlan"];
 /// The meta partition is 128 MiB on a Tron; it is read whole, so a larger one is refused.
 const META_MAX_BYTES: u64 = 256 << 20;
 
@@ -727,6 +729,10 @@ impl<P: Port> Mower for Tron<P> {
 
     fn kernel_offer(&self) -> Option<&'static str> {
         Some(KERNEL_OFFER)
+    }
+
+    fn kernel_checks(&self) -> &'static [&'static str] {
+        &KERNEL_CHECKS
     }
 
     /// boot still holds the vendor kernel of the backup and recovery the kernel of the trial: boot gets the kernel,
