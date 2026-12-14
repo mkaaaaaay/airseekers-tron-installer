@@ -157,7 +157,11 @@ struct Bundled {
     revision: String,
 }
 
+/// New files land here below the release folder; they replace the set before only once all of them are there.
+const NEXT: &str = ".next";
+
 /// The files of one release for platform into folder; files of an earlier download that are no longer chosen go.
+/// Until the whole set is there, the set before stays as it was.
 pub fn fetch(
     source: &dyn Source,
     signers: &Signers,
@@ -165,7 +169,23 @@ pub fn fetch(
     folder: &Path,
     progress: &dyn Progress,
 ) -> Result<()> {
-    std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
+    let next = folder.join(NEXT);
+    if next.exists() {
+        std::fs::remove_dir_all(&next).with_context(|| next.display().to_string())?;
+    }
+    std::fs::create_dir_all(&next).with_context(|| next.display().to_string())?;
+    let result = fetch_set(source, signers, platform, folder, progress);
+    let _ = std::fs::remove_dir_all(&next);
+    result
+}
+
+fn fetch_set(
+    source: &dyn Source,
+    signers: &Signers,
+    platform: &str,
+    folder: &Path,
+    progress: &dyn Progress,
+) -> Result<()> {
     progress.step("release.download");
     let index = small(source, INDEX, MAX_INDEX)?;
     let sig = small(source, &format!("{INDEX}.sig"), MAX_SIG)?;
@@ -228,9 +248,17 @@ pub fn fetch(
     )?;
     signed(source, folder, release, &base.file, progress, &mut kept)?;
     let image = sidecar_file(&std::fs::read(&sidecar)?)?;
-    file(
-        source, folder, release, &image, MAX_IMAGE, None, progress, &mut kept,
-    )?;
+    ensure!(plain(&image), "{image:?} is no plain file name");
+    // An unchanged base.json (its sha256 is in the signed index) names the image already here; release::base checks
+    // it before it is used.
+    let here = folder.join(&image);
+    if sidecar == folder.join(&base.file) && here.is_file() {
+        kept.push(here);
+    } else {
+        file(
+            source, folder, release, &image, MAX_IMAGE, None, progress, &mut kept,
+        )?;
+    }
     let tables = file(
         source,
         folder,
@@ -261,6 +289,13 @@ pub fn fetch(
     )?;
     signed(source, folder, release, &loader.0, progress, &mut kept)?;
 
+    let next = folder.join(NEXT);
+    for path in &kept {
+        let new = next.join(path.file_name().context("no file name")?);
+        if new.is_file() {
+            std::fs::rename(&new, path).with_context(|| path.display().to_string())?;
+        }
+    }
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
         if path.is_file() && !kept.contains(&path) {
@@ -340,8 +375,8 @@ fn signed(
     )
 }
 
-/// release/name into folder/name, kept when it is there with the sha256 the index names; through name.part, so an
-/// interrupted download never counts.
+/// release/name for folder/name, kept when it is there with the sha256 the index names, else loaded into folder/.next
+/// through name.part, so an interrupted download never counts. The path where the file is now.
 #[allow(clippy::too_many_arguments)]
 fn file(
     source: &dyn Source,
@@ -365,7 +400,8 @@ fn file(
     if max > MAX_SIDECAR {
         println!("Downloading {name}");
     }
-    let part = folder.join(format!("{name}.part"));
+    let new = folder.join(NEXT).join(name);
+    let part = folder.join(NEXT).join(format!("{name}.part"));
     let mut out = HashingFile {
         file: std::fs::File::create(&part).with_context(|| part.display().to_string())?,
         hash: Sha256::new(),
@@ -379,8 +415,8 @@ fn file(
         let _ = std::fs::remove_file(&part);
         bail!("{name} does not have the sha256 index.json names");
     }
-    std::fs::rename(&part, &path).with_context(|| path.display().to_string())?;
-    Ok(path)
+    std::fs::rename(&part, &new).with_context(|| new.display().to_string())?;
+    Ok(new)
 }
 
 struct HashingFile {
@@ -642,10 +678,44 @@ mod tests {
             r.files.asked("tron-base-1/base.json") + r.files.asked("tron-base-2/base.json"),
             0
         );
-        // Again: the bundles with the right sha256 stay, nothing else is left over.
+        // Again: the bundles with the right sha256 and the image of the same base.json stay, nothing else is left.
         fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap();
         assert_eq!(r.files.asked("os-o2/mowbite-os-o2.tar.gz"), 1);
+        assert_eq!(r.files.asked("tron-base-3/base-2.img.zst"), 1);
         assert_eq!(names(dir.path()).len(), 13);
+    }
+
+    #[test]
+    fn a_failed_image_download_leaves_the_set_before() {
+        let Some(mut r) = release() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap();
+        let before = names(dir.path());
+        // A newer OS on a newer base system whose image cannot be had.
+        let os = targz(
+            r#"{"component": "os", "base": 4, "bundled": {"planner": {"revision": "p1"}, "app": {"revision": "a1"}}}"#,
+        );
+        r.bundle(
+            "os",
+            "o4",
+            4,
+            serde_json::json!({"platforms": ["tron"]}),
+            &os,
+        );
+        let base = br#"{"file": "base-4.img.zst"}"#.to_vec();
+        r.files.put("tron-base-4/base.json", base.clone());
+        r.files.put("tron-base-4/base.json.sig", "sig");
+        r.entries.push(serde_json::json!({"component": "tron-base", "revision": "tron-base-4", "serial": 10,
+            "size": base.len(), "sha256": sha(&base), "file": "base.json", "url": "tron-base-4/base.json", "base": 4}));
+        r.index();
+        let error = fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("404 tron-base-4/base-4.img.zst"),
+            "{error:#}"
+        );
+        assert_eq!(r.files.asked("os-o4/mowbite-os-o4.tar.gz"), 1);
+        assert_eq!(names(dir.path()), before);
+        assert!(crate::store::sha256_file(&dir.path().join("base.json")).unwrap() != sha(&base));
     }
 
     #[test]
