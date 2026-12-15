@@ -434,8 +434,8 @@ const FRAME: &[(&str, &str, &str)] = &[
     (
         "frame.half_written_check",
         "Das System auf dem Mäher ist nicht vollständig. Mit diesem Sicherungsordner installieren oder das \
-         Hersteller-System zurückschreiben.",
-        "The system on the mower is not complete. Install with this backup folder or write the vendor system back.",
+         Original-System zurückschreiben.",
+        "The system on the mower is not complete. Install with this backup folder or write the original system back.",
     ),
     (
         "frame.download_failed",
@@ -525,9 +525,9 @@ const FRAME: &[(&str, &str, &str)] = &[
     ("frame.answer_stop", "Beenden", "Stop"),
     (
         "frame.write_ask",
-        "Schreiben ersetzt das Hersteller-System auf dem Mäher. Die Sicherung im Ordner bleibt, mit ihr geht es \
+        "Schreiben ersetzt das Original-System auf dem Mäher. Die Sicherung im Ordner bleibt, mit ihr geht es \
          zurück. MowBite OS schreiben?",
-        "Writing replaces the vendor system on the mower. The backup in the folder stays, it is the way back. \
+        "Writing replaces the original system on the mower. The backup in the folder stays, it is the way back. \
          Write MowBite OS?",
     ),
     (
@@ -603,7 +603,7 @@ const FRAME: &[(&str, &str, &str)] = &[
         "frame.not_found_falls_back",
         "Ohne Bestätigung geht der Mäher etwa 10 Minuten nach seinem Start von selbst zurück in den USB-Modus. Das \
          Kabel stecken lassen: der Installer bietet dann an, mit einem anderen WLAN neu zu schreiben oder das \
-         Hersteller-System zurückzuschreiben.",
+         Original-System zurückzuschreiben.",
         "Without a confirmed start the mower goes back into USB mode by itself about 10 minutes after its start. \
          Leave the cable in: the installer then offers to write again with another Wi-Fi or to write the vendor \
          system back.",
@@ -665,8 +665,8 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.done_back",
-        "Fertig: das Hersteller-System ist zurück auf dem Mäher.",
-        "Done: the vendor system is back on the mower.",
+        "Fertig: das Original-System ist zurück auf dem Mäher.",
+        "Done: the original system is back on the mower.",
     ),
     (
         "frame.not_complete",
@@ -675,8 +675,8 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.back_not_finished",
-        "Das Zurückschreiben des Hersteller-Systems wurde nicht fertig.",
-        "Writing the vendor system back did not finish.",
+        "Das Zurückschreiben des Original-Systems wurde nicht fertig.",
+        "Writing the original system back did not finish.",
     ),
     (
         "frame.back_keys",
@@ -685,13 +685,13 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.write_or_back_keys",
-        "MowBite OS neu schreiben (w) oder zurück zum Hersteller-System (b)?",
-        "Write MowBite OS again (w) or go back to the vendor system (b)?",
+        "MowBite OS neu schreiben (w) oder zurück zum Original-System (b)?",
+        "Write MowBite OS again (w) or go back to the original system (b)?",
     ),
     (
         "frame.write_wifi_or_back_keys",
-        "MowBite OS neu schreiben (w), mit anderem WLAN neu schreiben (n) oder zurück zum Hersteller-System (b)?",
-        "Write MowBite OS again (w), write it again with another Wi-Fi (n) or go back to the vendor system (b)?",
+        "MowBite OS neu schreiben (w), mit anderem WLAN neu schreiben (n) oder zurück zum Original-System (b)?",
+        "Write MowBite OS again (w), write it again with another Wi-Fi (n) or go back to the original system (b)?",
     ),
     (
         "frame.answer_other_wifi",
@@ -726,8 +726,8 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.answer_back",
-        "Hersteller-System zurückschreiben",
-        "Write the vendor system back",
+        "Original-System zurückschreiben",
+        "Write the original system back",
     ),
     (
         "frame.hint_back",
@@ -821,31 +821,31 @@ const FRAME: &[(&str, &str, &str)] = &[
     (
         "frame.kernel_refused",
         "Der Mäher hat den Probestart abgelehnt ({why}). Ist der Login eingeschaltet, starte den Probestart in der \
-         App oder schalte den Login kurz aus. Der Hersteller-Kern bleibt, MowBite OS läuft damit.",
+         App oder schalte den Login kurz aus. Der Original-Kernel bleibt, MowBite OS läuft damit.",
         "The mower refused the trial start ({why}). If the login is on, start the trial in the app or switch the \
-         login off for a moment. The vendor kernel stays, MowBite OS runs with it.",
+         login off for a moment. The original kernel stays, MowBite OS runs with it.",
     ),
     (
         "frame.kernel_hang",
         "Der Mäher meldet sich nicht. Halte die Ein-Taste lang, bis er aus ist, und schalte ihn wieder ein: er \
-         startet dann mit dem Hersteller-Kern.",
+         startet dann mit dem Original-Kernel.",
         "The mower does not answer. Hold the power button until it is off and switch it on again: it then starts \
-         with the vendor kernel.",
+         with the original kernel.",
     ),
     (
         "frame.kernel_fell_back",
-        "Der Mäher kam mit dem Hersteller-Kern zurück: der neue Kern lief nicht. Der Hersteller-Kern bleibt.",
-        "The mower came back with the vendor kernel: the new kernel did not run. The vendor kernel stays.",
+        "Der Mäher kam mit dem Original-Kernel zurück: der neue Kern lief nicht. Der Original-Kernel bleibt.",
+        "The mower came back with the original kernel: the new kernel did not run. The original kernel stays.",
     ),
     (
         "frame.kernel_checks_failed",
-        "Der neue Kern lief, aber es fehlt: {failed}. Der Hersteller-Kern bleibt; bitte melde das.",
-        "The new kernel ran, but this is missing: {failed}. The vendor kernel stays; please report it.",
+        "Der neue Kern lief, aber es fehlt: {failed}. Der Original-Kernel bleibt; bitte melde das.",
+        "The new kernel ran, but this is missing: {failed}. The original kernel stays; please report it.",
     ),
     (
         "frame.kernel_other_release",
-        "Statt des angebotenen Kerns {want} lief {seen}. Der Hersteller-Kern bleibt; bitte melde das.",
-        "Instead of the kernel on offer, {want}, {seen} ran. The vendor kernel stays; please report it.",
+        "Statt des angebotenen Kerns {want} lief {seen}. Der Original-Kernel bleibt; bitte melde das.",
+        "Instead of the kernel on offer, {want}, {seen} ran. The original kernel stays; please report it.",
     ),
     (
         "frame.kernel_not_back",
@@ -863,9 +863,9 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.kernel_usb_refused",
-        "Der Mäher geht nicht in den USB-Modus ({why}). Er läuft weiter mit dem Hersteller-Kern; starte den \
+        "Der Mäher geht nicht in den USB-Modus ({why}). Er läuft weiter mit dem Original-Kernel; starte den \
          Installer später erneut mit demselben Ordner.",
-        "The mower does not go into USB mode ({why}). It runs on with the vendor kernel; start the installer again \
+        "The mower does not go into USB mode ({why}). It runs on with the original kernel; start the installer again \
          later with the same folder.",
     ),
     (
@@ -897,8 +897,8 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.kernel_start_vendor",
-        "Der Mäher läuft mit dem Hersteller-Kern.",
-        "The mower runs with the vendor kernel.",
+        "Der Mäher läuft mit dem Original-Kernel.",
+        "The mower runs with the original kernel.",
     ),
     (
         "frame.kernel_start_missing",
@@ -912,9 +912,9 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.kernel_kept",
-        "Der Mäher läuft mit dem Hersteller-Kern. Was nur mit dem neuen Kern geht, zeigt die App als nicht \
+        "Der Mäher läuft mit dem Original-Kernel. Was nur mit dem neuen Kern geht, zeigt die App als nicht \
          verfügbar.",
-        "The mower runs with the vendor kernel. What works only with the new kernel the app shows as not \
+        "The mower runs with the original kernel. What works only with the new kernel the app shows as not \
          available.",
     ),
 ];

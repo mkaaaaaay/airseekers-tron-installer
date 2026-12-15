@@ -80,7 +80,7 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "tron.no_vendor_system",
         "Auf der Tron läuft nicht das System des Herstellers. Der Installer sichert nur einen Werksstand; \
          für eine Tron mit MowBite OS den Ordner der ersten Sicherung nehmen.",
-        "The Tron does not run the vendor system. The installer only backs up a factory state; for a Tron with \
+        "The Tron does not run the original system. The installer only backs up a factory state; for a Tron with \
          MowBite OS use the folder of the first backup.",
     ),
     (
@@ -185,23 +185,23 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "tron.part_missing",
-        "Ein Teil des Herstellersystems, ohne den MowBite OS nicht läuft, fehlt.",
-        "A part of the vendor system that MowBite OS needs is missing.",
+        "Ein Teil des Original-Systems, ohne den MowBite OS nicht läuft, fehlt.",
+        "A part of the original system that MowBite OS needs is missing.",
     ),
     (
         "tron.part_unwritten",
-        "Ein Teil des Herstellersystems, ohne den MowBite OS nicht läuft, ist nicht sicher lesbar.",
-        "A part of the vendor system that MowBite OS needs cannot be read reliably.",
+        "Ein Teil des Original-Systems, ohne den MowBite OS nicht läuft, ist nicht sicher lesbar.",
+        "A part of the original system that MowBite OS needs cannot be read reliably.",
     ),
     (
         "tron.optional_missing",
-        "Ein Zusatzteil des Herstellersystems fehlt; es wird ohne ihn eingerichtet.",
-        "An optional part of the vendor system is missing; setup goes on without it.",
+        "Ein Zusatzteil des Original-Systems fehlt; es wird ohne ihn eingerichtet.",
+        "An optional part of the original system is missing; setup goes on without it.",
     ),
     (
         "tron.optional_unwritten",
-        "Ein Zusatzteil des Herstellersystems ist nicht sicher lesbar; es wird ohne ihn eingerichtet.",
-        "An optional part of the vendor system cannot be read reliably; setup goes on without it.",
+        "Ein Zusatzteil des Original-Systems ist nicht sicher lesbar; es wird ohne ihn eingerichtet.",
+        "An optional part of the original system cannot be read reliably; setup goes on without it.",
     ),
     (
         "tron.firmware_old",
@@ -241,10 +241,10 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.before_install",
         "Vorher: Hersteller-Software 1.3.32 oder 1.3.33 auf der Tron (der Installer prüft das), Akku mindestens halb \
-         voll, etwa 42 GB frei im Sicherungsordner. Mit der Sicherung kommt das Hersteller-System jederzeit zurück. \
+         voll, etwa 42 GB frei im Sicherungsordner. Mit der Sicherung kommt das Original-System jederzeit zurück. \
          Bricht etwas ab, den Installer mit demselben Ordner neu starten.",
         "Before you start: vendor software 1.3.32 or 1.3.33 on the Tron (the installer checks this), battery at least \
-         half full, about 42 GB free in the backup folder. The backup brings the vendor system back at any time. \
+         half full, about 42 GB free in the backup folder. The backup brings the original system back at any time. \
          Should something break off, start the installer again with the same folder.",
     ),
     (
@@ -325,16 +325,16 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "tron.write_vendor_kernel",
-        "Auf der Tron liegt noch ein Kern einer früheren Installation. Zuerst wird der gesicherte Kern des \
-         Herstellers zurückgeschrieben und zurückgelesen.",
-        "The Tron still holds a kernel of an earlier install. First the saved vendor kernel is written back and \
+        "Auf der Tron liegt noch ein Kern einer früheren Installation. Zuerst wird der gesicherte \
+         Original-Kernel zurückgeschrieben und zurückgelesen.",
+        "The Tron still holds a kernel of an earlier install. First the saved original kernel is written back and \
          read back.",
     ),
     (
         "tron.write_back",
-        "Das Hersteller-System wird zurück auf die Tron geschrieben. Danach liest der Installer alles zur Prüfung \
+        "Das Original-System wird zurück auf die Tron geschrieben. Danach liest der Installer alles zur Prüfung \
          zurück; der Balken zählt beides.",
-        "Writing the vendor system back to the Tron. Then the installer reads it all back to check it; the bar \
+        "Writing the original system back to the Tron. Then the installer reads it all back to check it; the bar \
          counts both.",
     ),
     (
@@ -346,22 +346,22 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "tron.kernel_offer",
         "Für diese Tron gibt es den MowBite-Kern, einen eigenen Linux-Kern (6.12 statt 5.10 des Herstellers, \
          der keine Sicherheitsupdates mehr bekommt). Er bringt dazu den Neustart durch den Watchdog, wenn die Tron \
-         hängt. Ohne ihn läuft MowBite OS mit dem Hersteller-Kern, nur dieser Neustart fehlt dann.",
+         hängt. Ohne ihn läuft MowBite OS mit dem Original-Kernel, nur dieser Neustart fehlt dann.",
         "There is the MowBite kernel for this Tron, a Linux kernel of its own (6.12 instead of the vendor's 5.10, \
          which gets no security updates any more). It also brings the restart by the watchdog when the Tron hangs. \
-         Without it MowBite OS runs on the vendor kernel, only this restart is missing then.",
+         Without it MowBite OS runs on the original kernel, only this restart is missing then.",
     ),
     (
         "tron.kernel_offer_ask",
         "So geht es: Der neue Kern kommt zuerst nur auf den Ersatzplatz. Nach dem ersten Start startet die Tron \
          einmal zur Probe damit. Hängt sie dabei, startet sie von selbst oder nach Aus und Ein wieder mit dem \
-         Hersteller-Kern. Erst wenn die Probe gelingt, kommt der neue Kern fest auf den Startplatz, der \
-         Hersteller-Kern bleibt als Notausgang, und mit der Sicherung geht alles zurück. Das Restrisiko: Fällt beim \
+         Original-Kernel. Erst wenn die Probe gelingt, kommt der neue Kern fest auf den Startplatz, der \
+         Original-Kernel bleibt als Notausgang, und mit der Sicherung geht alles zurück. Das Restrisiko: Fällt beim \
          Schreiben des Startplatzes (wenige Sekunden) der Strom aus, startet die Tron erst nach „Zurück“ im \
          Installer wieder. Den neuen Kern mitnehmen?",
         "How it goes: the new kernel first goes onto the spare place only. After the first start the Tron starts \
-         once on trial with it. If it hangs, it starts again with the vendor kernel by itself or after off and on. \
-         Only when the trial passes does the new kernel go onto the start place for good; the vendor kernel stays \
+         once on trial with it. If it hangs, it starts again with the original kernel by itself or after off and on. \
+         Only when the trial passes does the new kernel go onto the start place for good; the original kernel stays \
          as the way out, and the backup takes everything back. What is left: should the power fail while the start \
          place is written (a few seconds), the Tron starts only after \"back\" in the installer. Take the new \
          kernel?",
@@ -369,14 +369,14 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.kernel_kept_uboot",
         "Der Startlader dieser Tron ist nicht der, an dem der Rückweg nach einem misslungenen Probestart geprüft \
-         wurde. Sie behält den Hersteller-Kern, MowBite OS läuft damit. Bitte melde das, dann prüfen wir ihn.",
+         wurde. Sie behält den Original-Kernel, MowBite OS läuft damit. Bitte melde das, dann prüfen wir ihn.",
         "The loader of this Tron is not the one the way back after a failed trial start was checked on. It keeps \
-         the vendor kernel, MowBite OS runs on it. Please report this, so we can check it.",
+         the original kernel, MowBite OS runs on it. Please report this, so we can check it.",
     ),
     (
         "tron.kernel_kept_board",
         "Die Hardware-Beschreibung (Gerätebaum) dieser Tron weicht von der geprüften ab. Sie behält den \
-         Hersteller-Kern, MowBite OS läuft damit. Bitte melde das, dann prüfen wir sie.",
+         Original-Kernel, MowBite OS läuft damit. Bitte melde das, dann prüfen wir sie.",
         "The hardware description (device tree) of this Tron differs from the one checked. It keeps the vendor \
          kernel, MowBite OS runs on it. Please report this, so we can check it.",
     ),
