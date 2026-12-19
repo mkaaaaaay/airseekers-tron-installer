@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/status-test%20version-d4ac4a" alt="Status: test version">
   <img src="https://img.shields.io/badge/PC-Windows%20%7C%20Linux-5b9df0" alt="PC: Windows or Linux">
-  <a href="https://github.com/mkaaaaaay/mowbite-installer/releases"><img src="https://img.shields.io/github/v/release/mkaaaaaay/mowbite-installer?include_prereleases&label=release&color=5b9df0" alt="Newest release"></a>
+  <a href="https://github.com/mkaaaaaay/airseekers-tron-installer/releases"><img src="https://img.shields.io/github/v/release/mkaaaaaay/airseekers-tron-installer?include_prereleases&label=release&color=5b9df0" alt="Newest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-4cbf72" alt="License: AGPL-3.0"></a>
   <a href="https://discord.gg/VpPFRx9Ce4"><img src="https://img.shields.io/badge/Discord-MowBite-5865f2?logo=discord&logoColor=white" alt="MowBite Discord"></a>
 </p>
@@ -96,7 +96,7 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 ![The installer page: choose a goal, backup, the question before writing, done](docs/page.webp)
 
 1. **Download** the installer for your PC from the
-   [releases](https://github.com/mkaaaaaay/mowbite-installer/releases) of this repo.
+   [releases](https://github.com/mkaaaaaay/airseekers-tron-installer/releases) of this repo.
    On Windows keep `mowbite-usb-driver.exe` and `libwdi.dll` next to `mowbite-installer.exe`.
 2. **Start it** without arguments. It opens its page in your browser, in English or German as your PC is set.
    The page runs on your own PC only and ends with the installer.
