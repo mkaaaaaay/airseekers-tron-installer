@@ -75,7 +75,8 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 ## What you need
 
 - A PC with Windows 10 or 11 (x64) or Linux (x86_64), with internet for the download. macOS is not supported.
-- The Tron on vendor software 1.3.32 or 1.3.33. The installer checks it before writing.
+- The Tron on vendor software up to 1.3.33. The installer checks the mower before it writes anything and warns on a
+  version it does not know.
 - Free space: about 25 GB for the backup and 16 GB for work files. Both can be on an external disk.
 - A USB-C data cable.
 - The Tron with its battery at least half full, off its charging station.
