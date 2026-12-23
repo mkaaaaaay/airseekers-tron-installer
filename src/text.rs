@@ -6,7 +6,7 @@ use crate::mower::{
     BaseImage, Cancel, Channel, Ctx, Finding, Inputs, Log, Mower, Progress, Tables, Wifi, WorkDir,
     Written,
 };
-use crate::run::{Driver, Goal, Next, Step};
+use crate::run::{Driver, Goal, Next, Run, Step};
 use crate::secret::Secret;
 use crate::store::Store;
 use anyhow::Result;
@@ -252,9 +252,10 @@ impl Owner for Terminal {
 
 /// The question after a run that did not end: write again or go back.
 pub fn back_question(goal: Goal) -> &'static str {
-    match goal {
-        Goal::Install | Goal::Check => "frame.not_complete",
-        Goal::Back => "frame.back_not_finished",
+    if goal == Goal::Back {
+        "frame.back_not_finished"
+    } else {
+        "frame.not_complete"
     }
 }
 
@@ -533,6 +534,13 @@ const FRAME: &[(&str, &str, &str)] = &[
          Write MowBite OS?",
     ),
     (
+        "frame.write_ask_again",
+        "Schreiben ersetzt das System auf dem Mäher durch ein frisches MowBite OS. Karte und Einstellungen von \
+         MowBite OS bleiben, die Sicherung im Ordner auch. MowBite OS neu schreiben?",
+        "Writing replaces the system on the mower with a fresh MowBite OS. Map and settings of MowBite OS stay, and so \
+         does the backup in the folder. Write MowBite OS again?",
+    ),
+    (
         "frame.answer_write_os",
         "MowBite OS schreiben",
         "Write MowBite OS",
@@ -627,8 +635,8 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.cannot_install",
-        "MowBite OS lässt sich auf diesem Mäher nicht installieren:",
-        "MowBite OS cannot be installed on this mower:",
+        "MowBite OS lässt sich so nicht installieren:",
+        "MowBite OS cannot be installed like this:",
     ),
     (
         "frame.checked",
@@ -1080,6 +1088,11 @@ pub async fn run<M: Mower, F: FirstStart>(
     let root = store.root().to_path_buf();
     let texts = mower.texts();
     let mut driver = Driver::open(mower, &root, goal)?;
+    let mut goal = goal;
+    if driver.run.step == Step::Connect {
+        goal = as_seen(goal, &driver.run);
+        owner.goal(goal);
+    }
     if goal == Goal::Back
         && driver.run.last_written() == Written::Nothing
         && !owner.agree(&Ask {
@@ -1222,8 +1235,17 @@ pub async fn run<M: Mower, F: FirstStart>(
                 }
                 if !owner.agree(&Ask {
                     findings: shown,
-                    text: word("frame.write_ask").to_owned(),
-                    yes: word("frame.answer_write_os"),
+                    text: word(if goal == Goal::Repair {
+                        "frame.write_ask_again"
+                    } else {
+                        "frame.write_ask"
+                    })
+                    .to_owned(),
+                    yes: word(if goal == Goal::Repair {
+                        "frame.answer_write_again"
+                    } else {
+                        "frame.answer_write_os"
+                    }),
                     no: word("frame.answer_write_nothing"),
                 }) {
                     return leave(&mut driver, owner);
@@ -1499,31 +1521,32 @@ pub async fn run<M: Mower, F: FirstStart>(
                 }) {
                     match typed.for_install(inputs) {
                         Ok(()) => {
-                            owner.goal(Goal::Install);
                             driver.install_now()?;
+                            goal = as_seen(Goal::Install, &driver.run);
+                            owner.goal(goal);
                             continue;
                         }
                         Err(error) => owner.error(&explain(texts, &error)),
                     }
                 }
-                let more: Vec<String> =
-                    later(texts, mower.after(Goal::Check)).into_iter().collect();
                 owner.end(
                     true,
                     &word("frame.checked_next").replace("{folder}", &root.display().to_string()),
-                    &more,
+                    &later(texts, mower.after(Goal::Check)),
                 );
                 return Ok(true);
             }
             Next::Done => {
-                let goal = driver.run.goal;
+                if driver.run.goal == Goal::Back {
+                    goal = Goal::Back;
+                }
                 let name = &inputs.device_name;
                 let mut more = Vec::new();
                 let text = match (goal, found) {
                     (Goal::Back, _) => word("frame.done_back").to_owned(),
                     (_, Some(crate::net::SETUP_ADDR)) => {
                         owner.app(&setup_url());
-                        more.extend(later(texts, mower.setup_wifi_later()));
+                        more.extend(later(texts, &[mower.setup_wifi_later()]));
                         word("frame.done_install_setup").replace("{setup}", &setup_url())
                     }
                     (_, Some(addr)) => {
@@ -1545,7 +1568,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                 if driver.run.kernel_kept {
                     more.push(word("frame.kernel_kept").to_owned());
                 }
-                if goal == Goal::Install {
+                if goal.installs() {
                     // Again when the first try failed or an earlier start of the installer made it.
                     told = told || tell_channel(first, inputs.channel, &log).await;
                     more.push(word(channel_text(inputs.channel, told)).to_owned());
@@ -1630,9 +1653,22 @@ fn setup_url() -> String {
     format!("http://{}/", crate::net::SETUP_ADDR)
 }
 
-/// The text of a code of the mower module, when it names one.
-fn later(texts: &[(&str, &'static str, &'static str)], code: &'static str) -> Option<String> {
-    (!code.is_empty()).then(|| text_of(texts, code).to_owned())
+/// The goal as the owner sees it: an install over the system this folder wrote is a repair.
+fn as_seen(goal: Goal, run: &Run) -> Goal {
+    if goal == Goal::Install && run.last_written() == Written::System {
+        Goal::Repair
+    } else {
+        goal
+    }
+}
+
+/// The texts of the codes of the mower module, as far as it names them.
+fn later(texts: &[(&str, &'static str, &'static str)], codes: &[&'static str]) -> Vec<String> {
+    codes
+        .iter()
+        .filter(|code| !code.is_empty())
+        .map(|code| text_of(texts, code).to_owned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -1666,6 +1702,8 @@ mod tests {
         help: Cell<Option<Help>>,
         ended: RefCell<Vec<String>>,
         app: RefCell<String>,
+        goals: RefCell<Vec<Goal>>,
+        asked: RefCell<Vec<String>>,
     }
 
     impl Script {
@@ -1682,6 +1720,7 @@ mod tests {
         }
         fn agree(&self, ask: &Ask) -> bool {
             self.said.borrow_mut().extend(ask.findings.iter().cloned());
+            self.asked.borrow_mut().push(ask.text.clone());
             self.yes.get()
         }
         fn back(&self, why: &str, offer: Offer) -> Option<Back> {
@@ -1695,6 +1734,9 @@ mod tests {
         }
         fn app(&self, link: &str) {
             *self.app.borrow_mut() = link.to_owned();
+        }
+        fn goal(&self, goal: Goal) {
+            self.goals.borrow_mut().push(goal);
         }
         fn end(&self, _: bool, text: &str, more: &[String]) {
             self.ended.borrow_mut().push(text.to_owned());
@@ -2131,6 +2173,35 @@ mod tests {
         let log = std::fs::read_to_string(w.store.root().join("run.log")).unwrap();
         assert!(log.contains("first_start_wait not found"));
         assert!(!log.contains("geheim123"));
+    }
+
+    // Map and settings are on the mower already: the question and the last words say what becomes of them.
+    #[tokio::test(start_paused = true)]
+    async fn an_install_over_the_own_system_is_a_repair_to_the_owner() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        for (goal, seen, question) in [
+            (Goal::Install, Goal::Install, "frame.write_ask"),
+            (Goal::Install, Goal::Repair, "frame.write_ask_again"),
+            (Goal::Repair, Goal::Repair, "frame.write_ask_again"),
+            (Goal::Check, Goal::Repair, "frame.write_ask_again"),
+        ] {
+            let owner = Script::agreeing();
+            let first = Confirms::new(vec![]);
+            assert!(start(&mut w, &fake, &owner, goal, &first).await.unwrap());
+            assert_eq!(owner.goals.borrow().last(), Some(&seen), "{goal:?}");
+            assert_eq!(owner.asked.borrow().last().unwrap(), word(question));
+            let ended = owner.ended.borrow();
+            let has = |code: &str| ended.iter().any(|line| line == code);
+            assert!(has("fake.after") && has("fake.after_repair") == (seen == Goal::Repair));
+        }
+        // Closed at the first start of the first install: that one goes on.
+        let mut w = World::new();
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        w.after_yes(&mut d).await.unwrap();
+        let owner = Script::agreeing();
+        assert!(go(&mut w, &fake, &owner, vec![]).await.unwrap());
+        assert!(owner.goals.borrow().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

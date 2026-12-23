@@ -21,6 +21,7 @@
   <a href="#get-started"><b>Get started</b></a> ·
   <a href="#what-you-need"><b>What you need</b></a> ·
   <a href="#safety-and-your-data"><b>Safety</b></a> ·
+  <a href="#repair-mowbite-os"><b>Repair</b></a> ·
   <a href="#back-to-the-vendor-system"><b>The way back</b></a> ·
   <a href="https://discord.gg/VpPFRx9Ce4"><b>Discord</b></a>
 </p>
@@ -53,6 +54,7 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 - [What you need](#what-you-need)
 - [Get started](#get-started)
 - [Safety and your data](#safety-and-your-data)
+- [Repair MowBite OS](#repair-mowbite-os)
 - [Back to the vendor system](#back-to-the-vendor-system)
 - [The MowBite project](#the-mowbite-project)
 - [Build](#build)
@@ -69,6 +71,7 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 | **First start without the internet** | The mower joins your Wi-Fi and installs the OS, the planner and the app from what the installer gave it. |
 | **A dry run** | Back up and check only (`check`) makes the backup and runs every check, then ends without writing anything to the mower. |
 | **Goes on after a stop** | Start it again with the same folders and it goes on where it was. A backup that was started is resumed, never replaced. |
+| **Repair** | `repair` writes MowBite OS again when it no longer starts, from the backup folder it was installed with. Map and settings stay. |
 | **The way back** | `back` writes the vendor system from your backup, after checking that the backup belongs to this mower. |
 | **In the browser** | Started without arguments it shows its steps on a page in your browser. Commands in a terminal work as well. |
 
@@ -107,9 +110,9 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
    - On Linux make the file executable and start it in a terminal: `chmod +x mowbite-installer`, then
      `./mowbite-installer`.
 3. **Choose what it should do** and the backup folder: install MowBite OS, back up and check only (writes nothing to
-   the mower, at the end you can install right away), or write the vendor system back. For an installation
-   it also asks for the name and key of your Wi-Fi: the key goes only to the mower and stays in the backup folder no
-   longer than until the mower is completely written.
+   the mower, at the end you can install right away), repair MowBite OS, or write the vendor system back. To install
+   or repair it also asks for the name and key of your Wi-Fi: the key goes only to the mower and stays in the backup
+   folder no longer than until the mower is completely written.
 4. **Connect the Tron** when the page asks for it.
    1. Battery in, Tron off and not on its charging station.
    2. Take off the upper camera unit. A USB-C socket sits behind it.
@@ -131,6 +134,7 @@ With a command the installer runs in text mode, with the same steps and question
 ```
 mowbite-installer check <backup folder>
 mowbite-installer install <backup folder> [--work <folder>]
+mowbite-installer repair <backup folder> [--work <folder>]
 mowbite-installer back <backup folder>
 ```
 
@@ -192,6 +196,23 @@ go back.
 
 A robot mower has a turning blade and drives by itself. Read
 [Safety](https://github.com/mkaaaaaay/mowbite-os#safety) of MowBite OS before the first drive.
+
+## Repair MowBite OS
+
+If MowBite OS no longer starts or its system is damaged, write it again. Choose "Repair MowBite OS" on the page and
+the backup folder it was installed with, or in a terminal:
+
+```
+mowbite-installer repair <backup folder>
+```
+
+It needs no new backup, runs the checks and writes the system partition with the newest release. Connect the Tron as
+for the installation.
+
+- **Stays**, as it lies on another partition: map, dock, RTK, schedule, notifications, measurements and the finished
+  steps of the setup.
+- **Set again in the app**: switch the hardware on, further Wi-Fi networks, SSH and automatic updates.
+- **Not mended**: wrong settings and a damaged data partition.
 
 ## Back to the vendor system
 

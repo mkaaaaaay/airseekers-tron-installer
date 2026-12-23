@@ -13,11 +13,15 @@ const T = {
   goal_check: ["Nur sichern und prüfen", "Back up and check only"],
   goal_check_text: ["Schreibt nichts auf die Tron. Am Ende kannst du gleich installieren oder später mit derselben Sicherung weitermachen.",
     "Writes nothing to the Tron. At the end you can install right away, or go on later from the same backup."],
+  goal_repair: ["MowBite OS reparieren", "Repair MowBite OS"],
+  goal_repair_text: ["Schreibt MowBite OS neu, etwa wenn es nicht mehr startet. Karte und Einstellungen bleiben.",
+    "Writes MowBite OS again, say when it no longer starts. Map and settings stay."],
   goal_back: ["Original-System zurückschreiben", "Write the original system back"],
   goal_back_text: ["Schreibt die Sicherung aus dem Ordner zurück auf die Tron.",
     "Writes the backup in the folder back to the Tron."],
   go_install: ["Sichern und installieren", "Back up and install"],
   go_check: ["Sichern und prüfen", "Back up and check"],
+  go_repair: ["Prüfen und neu schreiben", "Check and write again"],
   go_back: ["Sicherung zurückschreiben", "Write the backup back"],
   go_choose: ["Erst ein Ziel wählen", "Choose a goal first"],
   newer_link: ["Zum neuen Installer", "Get the new installer"],
@@ -44,9 +48,11 @@ const T = {
   hide: ["Verbergen", "Hide"],
   run_install: ["MowBite OS wird installiert", "Installing MowBite OS"],
   run_check: ["Sichern und prüfen", "Back up and check"],
+  run_repair: ["MowBite OS wird repariert", "Repairing MowBite OS"],
   run_back: ["Original-System zurück", "Original system back"],
   end_ok_install: ["MowBite OS ist installiert", "MowBite OS is installed"],
   end_ok_check: ["Gesichert und geprüft", "Backed up and checked"],
+  end_ok_repair: ["MowBite OS ist neu geschrieben", "MowBite OS is written again"],
   end_ok_back: ["Original-System ist zurück", "Original system is back"],
   end_stopped: ["Abgebrochen", "Stopped"],
   end_keep: ["Den Sicherungsordner aufbewahren, er ist der Weg zurück, und nicht weitergeben.",
@@ -92,6 +98,10 @@ const BANG = '<svg viewBox="0 0 24 24"><path d="M12 6v8M12 18v.5"/></svg>';
 const DASH = '<svg viewBox="0 0 24 24"><path d="M7 12h10"/></svg>';
 const MARKS = { ok: CHECK, failed: CROSS, warn: BANG, declined: DASH };
 
+const GOALS = ["install", "check", "repair", "back"];
+// The goals that write MowBite OS and so ask for the Wi-Fi.
+const INSTALLS = ["install", "repair"];
+
 let state = null;
 let goal = null;
 let logFrom = 0;
@@ -134,7 +144,7 @@ function renderStart(s) {
   $("before").hidden = !before;
   const goals = $("goals");
   if (!goals.childElementCount) {
-    for (const id of ["install", "check", "back"]) {
+    for (const id of GOALS) {
       const input = el("input", { type: "radio", name: "goal", value: id });
       input.addEventListener("change", () => {
         goal = id;
@@ -151,7 +161,7 @@ function renderStart(s) {
     if (!$("wifi_name").value) $("wifi_name").value = s.wifi_now;
   }
   const name = $("wifi_name").value;
-  const other = goal === "install" && s.wifi_now && name && name !== s.wifi_now;
+  const other = INSTALLS.includes(goal) && s.wifi_now && name && name !== s.wifi_now;
   $("wifi_other").hidden = !other;
   if (other) $("wifi_other").textContent = t("wifi_other", { now: s.wifi_now, name });
   if (s.picked && s.picked.n !== pickedSeen) {
@@ -168,7 +178,7 @@ function renderStart(s) {
   $("store_pick").disabled = !!s.picking || sending;
   $("store_picking").hidden = !s.picking;
   $("store_hint").textContent = t("store_hint");
-  $("wifi_form").hidden = goal !== "install";
+  $("wifi_form").hidden = !INSTALLS.includes(goal);
   $("start_error").hidden = !s.start_error;
   $("start_error").replaceChildren(...withCode(pick(s.start_error?.text), s.start_error?.code));
   $("go").textContent = goal ? t("go_" + goal) : t("go_choose");
@@ -357,7 +367,7 @@ $("store_pick").addEventListener("click", () => send("pick_folder", { from: $("s
 
 $("go").addEventListener("click", () => {
   const params = { goal, store: $("store").value.trim() };
-  if (goal === "install") {
+  if (INSTALLS.includes(goal)) {
     params.wifi_name = $("wifi_name").value;
     params.wifi_key = $("wifi_key").value;
     params.wifi_hidden = $("wifi_hidden").checked;

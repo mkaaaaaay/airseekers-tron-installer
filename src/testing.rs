@@ -1,7 +1,7 @@
 //! A mower and the things around a run for the tests of the frame.
 
 use crate::mower::*;
-use crate::run::{Driver, Next};
+use crate::run::{Driver, Goal, Next};
 use crate::secret::Secret;
 use crate::store::Store;
 use anyhow::{Result, bail};
@@ -68,6 +68,7 @@ pub struct Fake {
     pub image: RefCell<PathBuf>,
     /// The error the next write of the kernel ends with.
     pub kernel_error: RefCell<Option<anyhow::Error>>,
+    pub before_backup: RefCell<Option<Finding>>,
     /// What each check was told the folder wrote last.
     pub told_written: RefCell<Vec<Written>>,
 }
@@ -88,6 +89,12 @@ impl Mower for Fake {
     }
     fn texts(&self) -> &'static [(&'static str, &'static str, &'static str)] {
         &[]
+    }
+    fn after(&self, goal: Goal) -> &'static [&'static str] {
+        match goal {
+            Goal::Repair => &["fake.after_repair", "fake.after"],
+            _ => &["fake.after"],
+        }
     }
     fn space_needed(&self) -> Space {
         Space::default()
@@ -122,6 +129,9 @@ impl Mower for Fake {
                 table,
             },
         ))
+    }
+    async fn before_backup(&self, _: &mut ()) -> Result<Option<Finding>> {
+        Ok(self.before_backup.borrow().clone())
     }
     async fn backup(&self, _: &mut (), _: &mut Ctx<'_>) -> Result<Backup> {
         self.calls.borrow_mut().push("backup");

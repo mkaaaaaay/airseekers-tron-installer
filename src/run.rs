@@ -27,7 +27,33 @@ pub enum Goal {
     Install,
     /// Backup and checks only, nothing is written; install later goes on from the backup.
     Check,
+    /// An install over MowBite OS from the backup made before it; its run is kept as Install.
+    #[serde(skip)]
+    Repair,
     Back,
+}
+
+impl Goal {
+    pub const ALL: [Goal; 4] = [Goal::Install, Goal::Check, Goal::Repair, Goal::Back];
+
+    /// Its name on the command line and on the page.
+    pub fn id(self) -> &'static str {
+        match self {
+            Goal::Install => "install",
+            Goal::Check => "check",
+            Goal::Repair => "repair",
+            Goal::Back => "back",
+        }
+    }
+
+    pub fn of(id: &str) -> Option<Goal> {
+        Goal::ALL.into_iter().find(|goal| goal.id() == id)
+    }
+
+    /// Whether it writes MowBite OS.
+    pub fn installs(self) -> bool {
+        matches!(self, Goal::Install | Goal::Repair)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,7 +190,7 @@ impl Run {
             Goal::Check if run.as_ref().is_some_and(|run| run.writing) => {
                 bail!("frame.half_written_check")
             }
-            Goal::Back if run.as_ref().is_none_or(|run| run.backup.is_none()) => {
+            Goal::Repair | Goal::Back if run.as_ref().is_none_or(|run| run.backup.is_none()) => {
                 bail!("frame.no_backup")
             }
             _ => Ok(run),
@@ -277,7 +303,9 @@ pub struct Driver<'m, M: Mower> {
 impl<'m, M: Mower> Driver<'m, M> {
     /// The kept run of this backup folder, else one made from its backup.json, else a new one.
     pub fn open(mower: &'m M, store_root: &Path, goal: Goal) -> Result<Self> {
-        let run = match Run::kept(store_root, goal)? {
+        let kept = Run::kept(store_root, goal)?;
+        let goal = if goal.installs() { Goal::Install } else { goal };
+        let run = match kept {
             Some(run) if run.mower != mower.id() => {
                 bail!("frame.other_kind: the backup is of a {}", run.mower)
             }
@@ -342,12 +370,10 @@ impl<'m, M: Mower> Driver<'m, M> {
                 let dev = self.dev.as_mut().expect("opened at Connect");
                 let backup = self.run.backup.as_ref().expect("made at Backup");
                 let findings = self.mower.check(dev, backup, inputs, ctx).await?;
-                let stop = findings.iter().any(|f| matches!(f, Finding::Stop { .. }));
-                self.run.findings = findings;
-                if stop {
-                    self.to(Step::Stopped)?;
-                    return Ok(Next::Stopped(self.run.findings.clone()));
+                if findings.iter().any(|f| matches!(f, Finding::Stop { .. })) {
+                    return self.stopped(findings);
                 }
+                self.run.findings = findings;
                 if self.run.goal == Goal::Check {
                     self.to(Step::Done)?;
                     return Ok(Next::Checked(self.run.findings.clone()));
@@ -396,23 +422,34 @@ impl<'m, M: Mower> Driver<'m, M> {
         if found.needs_driver {
             return Ok(Next::UsbDriver);
         }
-        let (dev, identity) = self.mower.open(&found, ctx).await?;
+        let (mut dev, identity) = self.mower.open(&found, ctx).await?;
         if let Some(known) = &self.run.identity
             && (known.serial_hash != identity.serial_hash || known.table != identity.table)
         {
             bail!("frame.other_mower");
         }
         self.run.identity = Some(identity);
-        self.dev = Some(dev);
         let prepared = self.run.plan.as_ref().is_some_and(|p| p.image.exists());
-        let next = match (self.run.goal, self.run.backup.is_some()) {
-            (Goal::Back, _) => Step::Write,
-            (Goal::Install, _) if self.run.writing && prepared => Step::Write,
-            (Goal::Install | Goal::Check, true) => Step::Check,
-            (Goal::Install | Goal::Check, false) => Step::Backup,
+        let next = match self.run.goal {
+            Goal::Back => Step::Write,
+            Goal::Install if self.run.writing && prepared => Step::Write,
+            _ if self.run.backup.is_some() => Step::Check,
+            _ => Step::Backup,
         };
+        if next == Step::Backup
+            && let Some(reason) = self.mower.before_backup(&mut dev).await?
+        {
+            return self.stopped(vec![reason]);
+        }
+        self.dev = Some(dev);
         self.to(next)?;
         Ok(Next::Go)
+    }
+
+    fn stopped(&mut self, findings: Vec<Finding>) -> Result<Next> {
+        self.run.findings = findings;
+        self.to(Step::Stopped)?;
+        Ok(Next::Stopped(self.run.findings.clone()))
     }
 
     async fn write(&mut self, ctx: &mut Ctx<'_>) -> Result<Next> {
@@ -424,20 +461,15 @@ impl<'m, M: Mower> Driver<'m, M> {
         let was_writing = self.run.writing;
         self.run.writing = true;
         self.run.save(&self.root)?;
-        let (result, after) = match self.run.goal {
-            Goal::Install => {
-                let plan = self.run.plan.as_ref().expect("made at Prepare");
-                let backup = self.run.backup.as_ref().expect("the backup of this mower");
-                (
-                    self.mower.write(dev, backup, plan, ctx).await,
-                    Step::FirstStart,
-                )
-            }
-            Goal::Back => {
-                let backup = self.run.backup.as_ref().expect("the backup of this mower");
-                (self.mower.back(dev, backup, ctx).await, Step::Done)
-            }
-            Goal::Check => unreachable!("refused above"),
+        let backup = self.run.backup.as_ref().expect("the backup of this mower");
+        let (result, after) = if self.run.goal == Goal::Back {
+            (self.mower.back(dev, backup, ctx).await, Step::Done)
+        } else {
+            let plan = self.run.plan.as_ref().expect("made at Prepare");
+            (
+                self.mower.write(dev, backup, plan, ctx).await,
+                Step::FirstStart,
+            )
         };
         match result {
             Ok(()) => {
@@ -966,11 +998,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn back_needs_a_whole_backup_in_its_folder() {
+    async fn a_repair_writes_from_the_kept_backup_and_is_kept_as_an_install() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+        d.started().unwrap();
+        let mut d = Driver::open(&fake, &w.root(), Goal::Repair).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Agree(vec![]));
+        d.agree().unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
+        assert_eq!((fake.ran("backup"), fake.ran("write")), (1, 2));
+        // Closed before the first start was confirmed: either goal goes on there.
+        for goal in [Goal::Install, Goal::Repair] {
+            let d = Driver::open(&fake, &w.root(), goal).unwrap();
+            assert_eq!((d.run.goal, d.run.step), (Goal::Install, Step::FirstStart));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mower_not_to_be_backed_up_stops_before_the_long_backup() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        let stop = Finding::Stop {
+            code: "tron.runs_mowbite".into(),
+            details: String::new(),
+        };
+        *fake.before_backup.borrow_mut() = Some(stop.clone());
+        for goal in [Goal::Install, Goal::Check] {
+            let mut d = Driver::open(&fake, &w.root(), goal).unwrap();
+            let next = w.until_asked(&mut d).await.unwrap();
+            assert_eq!(next, Next::Stopped(vec![stop.clone()]));
+            assert!(d.leave().unwrap());
+        }
+        assert_eq!(fake.ran("backup"), 0);
+        // With a backup of the time before, what the mower runs now is a matter of the checks.
+        *fake.before_backup.borrow_mut() = None;
+        let mut d = Driver::open(&fake, &w.root(), Goal::Check).unwrap();
+        w.until_asked(&mut d).await.unwrap();
+        *fake.before_backup.borrow_mut() = Some(stop);
+        let mut d = Driver::open(&fake, &w.root(), Goal::Repair).unwrap();
+        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Agree(vec![]));
+    }
+
+    #[tokio::test]
+    async fn back_and_repair_need_a_whole_backup_in_their_folder() {
         let mut w = World::new();
         let root = w.root();
         let fake = Fake::default();
-        let back = |root: &Path| Run::kept(root, Goal::Back).is_ok();
+        let back = |root: &Path| {
+            let [back, repair] = [Goal::Back, Goal::Repair].map(|g| Run::kept(root, g).is_ok());
+            assert_eq!(back, repair);
+            back
+        };
         let missing = w.dir.path().join("missing");
         assert!(!back(&missing) && !missing.exists());
         assert!(Driver::open(&fake, &root, Goal::Back).is_err());

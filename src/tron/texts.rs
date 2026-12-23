@@ -79,9 +79,16 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.no_vendor_system",
         "Auf der Tron läuft nicht das System des Herstellers. Der Installer sichert nur einen Werksstand; \
-         für eine Tron mit MowBite OS den Ordner der ersten Sicherung nehmen.",
+         für eine Tron mit MowBite OS den Sicherungsordner nehmen, mit dem es installiert wurde.",
         "The Tron does not run the original system. The installer only backs up a factory state; for a Tron with \
-         MowBite OS use the folder of the first backup.",
+         MowBite OS use the backup folder it was installed with.",
+    ),
+    (
+        "tron.runs_mowbite",
+        "Auf dieser Tron ist schon MowBite OS. Zum Neuschreiben „MowBite OS reparieren“ wählen, zum Zurückgehen \
+         „Original-System zurückschreiben“, beides mit dem Sicherungsordner, mit dem es installiert wurde.",
+        "This Tron already has MowBite OS. To write it again choose \"Repair MowBite OS\", to go back \"Write the \
+         original system back\", both with the backup folder it was installed with.",
     ),
     (
         "tron.part_link",
@@ -255,6 +262,16 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
          install right away. Later it goes on from the same backup only if the Tron does not start in between.",
     ),
     (
+        "tron.before_repair",
+        "Vorher: den Sicherungsordner wählen, mit dem MowBite OS installiert wurde (der Installer prüft, ob er passt), \
+         Akku mindestens halb voll, etwa 3 GB frei (auf einem Laufwerk mit exFAT 17 GB). Karte, Station, Zeitplan und \
+         Einstellungen bleiben. Danach in der App noch einmal einstellen: Hardware einschalten, weitere WLANs, SSH und \
+         automatische Updates.",
+        "Before you start: choose the backup folder MowBite OS was installed with (the installer checks that it fits), \
+         battery at least half full, about 3 GB free (17 GB on a drive with exFAT). Map, dock, schedule and settings \
+         stay. Set again in the app afterwards: hardware on, further Wi-Fi networks, SSH and automatic updates.",
+    ),
+    (
         "tron.before_back",
         "Vorher: den Sicherungsordner dieser Tron wählen (der Installer prüft, ob er passt), Akku mindestens halb \
          voll. Zurückschreiben ist bisher nur unter Linux erprobt.",
@@ -283,6 +300,13 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
          longer matches and the installer needs a new folder. Now unplug the USB cable and take the battery out so \
          the Tron is off. Put the camera unit back on and screw it tight. To install, put the battery back and go on \
          as the first time (hold the button while switching on).",
+    ),
+    (
+        "tron.after_repair",
+        "Karte, Station, Zeitplan und Einstellungen sind noch da. In der App noch einmal einstellen: die Hardware \
+         einschalten, dazu weitere WLANs, SSH und automatische Updates, wenn du sie hattest.",
+        "Map, dock, schedule and settings are still there. Set again in the app: switch the hardware on, and further \
+         Wi-Fi networks, SSH and automatic updates if you had them.",
     ),
     (
         "tron.after",

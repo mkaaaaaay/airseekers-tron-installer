@@ -37,6 +37,15 @@ const WORK_BYTES: u64 = 3_000_000_000;
 /// Room in the pack for the vendor parts and the small files: 25.4 MB measured on ours, with room.
 const VENDOR_ROOM: u64 = 64 << 20;
 
+/// Name of the file system of a base system of MowBite OS.
+const BASE_NAME: &[u8; 16] = b"mowbite\0\0\0\0\0\0\0\0\0";
+/// File system ids of the base systems 10b, 11 and 12, which have no name yet.
+const UNNAMED_BASES: [u128; 3] = [
+    0xcccceb84_4f1f_4916_b0e2_ee523258b649,
+    0x96820923_26c8_40a8_8335_4e4133370de4,
+    0x642d9f85_fd58_4330_a814_f6528ae079d3,
+];
+
 pub struct Tron<P> {
     pub port: P,
 }
@@ -295,12 +304,26 @@ fn vendor_rootfs(ctx: &Ctx<'_>, b: &Backup, done: Done) -> Result<ext4_view::Ext
     rootfs::load(read, &name)
 }
 
+/// Id and name of the file system in rootfs on the device, from its ext4 superblock.
+async fn rootfs_id<D: Disk>(disk: &mut D, table: &[Part]) -> Result<([u8; 16], [u8; 16])> {
+    let mut start = [0u8; 4 * SECTOR as usize];
+    disk.read(part(table, "rootfs")?.first_sector, &mut start)
+        .await?;
+    Ok((
+        start[0x468..0x478].try_into()?,
+        start[0x478..0x488].try_into()?,
+    ))
+}
+
 /// Whether rootfs on the device is the file system `saved` was read from, changed since or not: its id tells.
 async fn holds<D: Disk>(disk: &mut D, b: &Backup, saved: &ext4_view::Ext4) -> Result<bool> {
-    let mut start = [0u8; 4 * SECTOR as usize];
-    disk.read(part(&b.table, "rootfs")?.first_sector, &mut start)
-        .await?;
-    Ok(start[0x468..0x478] == *saved.uuid().as_bytes())
+    Ok(rootfs_id(disk, &b.table).await?.0 == *saved.uuid().as_bytes())
+}
+
+/// Whether rootfs on the device is a base system of MowBite OS, whichever folder wrote it.
+async fn holds_mowbite<D: Disk>(disk: &mut D, table: &[Part]) -> Result<bool> {
+    let (id, name) = rootfs_id(disk, table).await?;
+    Ok(name == *BASE_NAME || UNNAMED_BASES.contains(&u128::from_be_bytes(id)))
 }
 
 /// GPT name of the vendor partition mounted as /userdata.
@@ -351,6 +374,7 @@ pub fn before(goal: Goal) -> &'static str {
     match goal {
         Goal::Install => "tron.before_install",
         Goal::Check => "tron.before_check",
+        Goal::Repair => "tron.before_repair",
         Goal::Back => "tron.before_back",
     }
 }
@@ -390,10 +414,11 @@ impl<P: Port> Mower for Tron<P> {
         before(goal)
     }
 
-    fn after(&self, goal: Goal) -> &'static str {
+    fn after(&self, goal: Goal) -> &'static [&'static str] {
         match goal {
-            Goal::Install | Goal::Back => "tron.after",
-            Goal::Check => "tron.after_check",
+            Goal::Install | Goal::Back => &["tron.after"],
+            Goal::Check => &["tron.after_check"],
+            Goal::Repair => &["tron.after_repair", "tron.after"],
         }
     }
 
@@ -471,6 +496,15 @@ impl<P: Port> Mower for Tron<P> {
         ))
     }
 
+    async fn before_backup(&self, dev: &mut Self::Device) -> Result<Option<Finding>> {
+        let table = read_table(&mut dev.disk).await?;
+        let ours = holds_mowbite(&mut dev.disk, &table).await?;
+        Ok(ours.then(|| Finding::Stop {
+            code: "tron.runs_mowbite".into(),
+            details: String::new(),
+        }))
+    }
+
     async fn backup(&self, dev: &mut Self::Device, ctx: &mut Ctx<'_>) -> Result<Backup> {
         let table = read_table(&mut dev.disk).await?;
         ctx.progress.step("tron.backup");
@@ -509,10 +543,12 @@ impl<P: Port> Mower for Tron<P> {
         // A backup finished in an earlier run: the Tron may have started or been updated since.
         if !dev.compared {
             ctx.progress.step("tron.compare_device");
-            // A system this folder wrote differs from the backup on purpose; the boot areas still have to match. A way
-            // back from elsewhere, as from a copy of the folder, shows on the Tron only.
+            // A system of ours differs from the backup on purpose; the boot areas still have to match. An install or a
+            // way back from elsewhere, as from a copy of the folder, shows on the Tron only.
             let ours = match ctx.written {
-                Written::Nothing | Written::Backup => false,
+                Written::Nothing | Written::Backup => {
+                    holds_mowbite(&mut dev.disk, &b.table).await?
+                }
                 Written::Half => true,
                 Written::System => match &vendor {
                     Ok(saved) => !holds(&mut dev.disk, b, saved).await?,
@@ -957,6 +993,7 @@ mod tests {
     fn base(dir: &Path) -> BaseImage {
         // As large as the rootfs partition of the small flash.
         let mut img = vec![0u8; (FS * SECTOR) as usize];
+        img[0x478..0x488].copy_from_slice(BASE_NAME);
         img[1 << 19..(1 << 19) + pack::EMPTY.len()].copy_from_slice(pack::EMPTY);
         let path = dir.join("base.img");
         std::fs::write(&path, &img).unwrap();
@@ -1185,6 +1222,72 @@ mod tests {
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
         d.choose(false).unwrap();
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+    }
+
+    #[tokio::test]
+    async fn a_tron_with_mowbite_os_is_told_before_a_first_backup() {
+        let mut w = world();
+        let path = small_tron(&mut w);
+        let vendor = std::fs::read(&path).unwrap();
+        let at = range("rootfs").start;
+        let mut known: Vec<(usize, Vec<u8>)> = vec![(0x478, BASE_NAME.to_vec())];
+        known.extend(UNNAMED_BASES.map(|id| (0x468, id.to_be_bytes().to_vec())));
+        for (offset, bytes) in known {
+            let mut flash = vendor.clone();
+            flash[at + offset..][..16].copy_from_slice(&bytes);
+            std::fs::write(&path, &flash).unwrap();
+            let tron = file_tron(&path);
+            let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+            let next = w.until_asked(&mut d).await.unwrap();
+            let runs = |f: &[Finding]| matches!(f, [Finding::Stop { code, .. }] if code == "tron.runs_mowbite");
+            assert!(matches!(&next, Next::Stopped(f) if runs(f)), "{next:?}");
+            assert!(d.run.backup.is_none());
+        }
+        std::fs::write(&path, &vendor).unwrap();
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        let next = w.until_asked(&mut d).await.unwrap();
+        assert!(matches!(next, Next::Agree(_)), "{next:?}");
+    }
+
+    // A copy of the folder without its hidden files, or one that went back before another one installed.
+    #[tokio::test]
+    async fn a_folder_that_does_not_know_of_the_install_repairs_it() {
+        let mut w = world();
+        let path = small_tron(&mut w);
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+        let mut went_back = d.run.clone();
+        (went_back.went_back, went_back.step) = (true, Step::Done);
+        let installed = std::fs::read(&path).unwrap();
+        for goal in [Goal::Repair, Goal::Install] {
+            for run in [None, Some(&went_back)] {
+                std::fs::write(&path, &installed).unwrap();
+                std::fs::remove_file(crate::run::Run::path(&w.root())).unwrap();
+                if let Some(run) = run {
+                    run.save(&w.root()).unwrap();
+                }
+                tron.port.started.set(false);
+                let mut d = Driver::open(&tron, &w.root(), goal).unwrap();
+                assert_ne!(d.run.last_written(), Written::System);
+                assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+                let now = std::fs::read(&path).unwrap();
+                let r = range("rootfs");
+                assert!(now[..r.start] == installed[..r.start]);
+                assert!(now[r.end..] == installed[r.end..]);
+            }
+        }
+        // What no install writes still has to be the one of the backup.
+        std::fs::remove_file(crate::run::Run::path(&w.root())).unwrap();
+        flip_last_byte(&path, "uboot");
+        tron.port.started.set(false);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Repair).unwrap();
+        let next = w.after_yes(&mut d).await.unwrap();
+        assert!(
+            matches!(&next, Next::Stopped(f) if matches!(&f[..], [Finding::Stop { details, .. }] if details == "uboot")),
+            "{next:?}"
+        );
     }
 
     /// A kernel package for the small flash at path: approved for its saved uboot and the device tree of its boot

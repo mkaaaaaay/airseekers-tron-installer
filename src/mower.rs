@@ -349,10 +349,9 @@ pub trait Mower {
     fn before(&self, _goal: Goal) -> &'static str {
         ""
     }
-    /// Code of the text for what is left to do by hand once a goal is reached (close the mower again); empty for
-    /// none.
-    fn after(&self, _goal: Goal) -> &'static str {
-        ""
+    /// Codes of the texts for what is left to do by hand once a goal is reached (close the mower again).
+    fn after(&self, _goal: Goal) -> &'static [&'static str] {
+        &[]
     }
     /// Code of the text for how the setup Wi-Fi opens after the first start; empty for none.
     fn setup_wifi_later(&self) -> &'static str {
@@ -375,6 +374,10 @@ pub trait Mower {
     }
     /// Makes the device readable (the Tron loads its loader into RAM) and reads who it is.
     async fn open(&self, found: &Found, ctx: &mut Ctx<'_>) -> Result<(Self::Device, Identity)>;
+    /// A Stop when a first backup of this mower would be none of a vendor system; told before the long backup.
+    async fn before_backup(&self, _dev: &mut Self::Device) -> Result<Option<Finding>> {
+        Ok(None)
+    }
     /// Everything once, system and boot areas twice and compared; resumes after an abort, never replaces a backup.
     async fn backup(&self, dev: &mut Self::Device, ctx: &mut Ctx<'_>) -> Result<Backup>;
     /// `inputs`: the bundles of the release, for what the new system will expect of the device.

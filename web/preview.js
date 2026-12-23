@@ -11,6 +11,10 @@ const BEFORE = {
     de: "Vorher: Akku mindestens halb voll, etwa 25 GB frei im Sicherungsordner.",
     en: "Before you start: battery at least half full, about 25 GB free in the backup folder.",
   },
+  repair: {
+    de: "Vorher: den Sicherungsordner wählen, mit dem MowBite OS installiert wurde (der Installer prüft, ob er passt), Akku mindestens halb voll, etwa 3 GB frei (auf einem Laufwerk mit exFAT 17 GB). Karte, Station, Zeitplan und Einstellungen bleiben. Danach in der App noch einmal einstellen: Hardware einschalten, weitere WLANs, SSH und automatische Updates.",
+    en: "Before you start: choose the backup folder MowBite OS was installed with (the installer checks that it fits), battery at least half full, about 3 GB free (17 GB on a drive with exFAT). Map, dock, schedule and settings stay. Set again in the app afterwards: hardware on, further Wi-Fi networks, SSH and automatic updates.",
+  },
   back: {
     de: "Vorher: den Sicherungsordner dieser Tron wählen (der Installer prüft, ob er passt), Akku mindestens halb voll. Zurückschreiben ist bisher nur unter Linux erprobt.",
     en: "Before you start: choose the backup folder of this Tron (the installer checks that it fits), battery at least half full. Writing back has been tried on Linux only so far.",
@@ -56,6 +60,11 @@ const STATES = {
       { text: { de: "Achtung: Diese Tron hat neuere Platinen-Firmware, als MowBite OS bisher kennt. Fahren und Messer bleiben gesperrt, bis die Sicherheitsmessung in der App bestanden ist; sie dauert etwa 15 Minuten.", en: "Warning: This Tron has newer board firmware than MowBite OS knows so far. Driving and the blade stay locked until the safety measurement in the app has passed; it takes about 15 minutes." } },
       { text: { de: "Hinweis: Ein zusätzlicher Teil des Herstellers enthält einen Verweis nach außerhalb und bleibt weg.", en: "Note: An extra vendor part holds a link to outside and is left out." } }],
     answers: [{ value: "no", label: { de: "Nichts schreiben", en: "Write nothing" } }, { value: "yes", label: { de: "MowBite OS schreiben", en: "Write MowBite OS" } }] } },
+  "Rückfrage: reparieren": { ...base, goal: "repair", steps: steps(3, "waiting").filter((s) => s.id !== "backup"), question: { id: "agree",
+    text: { de: "Schreiben ersetzt das System auf dem Mäher durch ein frisches MowBite OS. Karte und Einstellungen von MowBite OS bleiben, die Sicherung im Ordner auch. MowBite OS neu schreiben?", en: "Writing replaces the system on the mower with a fresh MowBite OS. Map and settings of MowBite OS stay, and so does the backup in the folder. Write MowBite OS again?" },
+    findings: [
+      { text: { de: "Die Sicherung ist fertig und geprüft. Die Prüfungen haben nichts gefunden, was gegen MowBite OS auf diesem Mäher spricht.", en: "The backup is done and checked. The checks found nothing against MowBite OS on this mower." } }],
+    answers: [{ value: "no", label: { de: "Nichts schreiben", en: "Write nothing" } }, { value: "yes", label: { de: "MowBite OS neu schreiben", en: "Write MowBite OS again" } }] } },
   "Geprüft: jetzt installieren?": { ...base, goal: "check", steps: steps(2, "waiting").slice(0, 3), question: { id: "now",
     text: { de: "Jetzt gleich MowBite OS installieren? Der Mäher bleibt dafür angeschlossen, wie er ist. Vor dem Schreiben wird noch einmal gefragt.", en: "Install MowBite OS right now? The mower stays connected as it is. You are asked once more before the write." },
     findings: [{ text: { de: "Sicherung und Prüfungen sind fertig, auf den Mäher wurde nichts geschrieben.", en: "Backup and checks are done, nothing was written to the mower." } }],
@@ -88,13 +97,17 @@ const STATES = {
   "Fertig": { ...base, steps: IDS.map((id) => ({ id, state: "ok" })), end: { tone: "good", text: { de: "Fertig: MowBite OS läuft auf dem Mäher. Weiter geht es in MowBite, hier im Browser oder in der App auf dem Handy.", en: "Done: MowBite OS runs on the mower. Go on in MowBite, here in the browser or in the app on your phone." }, link: "http://192.168.178.50/", keep: true,
     more: [{ de: "Adresse im Heimnetz: http://192.168.178.50/ oder http://mowbite-7f3a.local/", en: "Address on your network: http://192.168.178.50/ or http://mowbite-7f3a.local/" },
       { de: "Zum Schluss: das USB-Kabel abziehen, die Kamera-Einheit wieder aufsetzen und festschrauben, damit die Tron dicht bleibt, und die Tron auf ihre Ladestation stellen.", en: "To finish: unplug the USB cable, put the camera unit back on and screw it tight so the Tron stays sealed, then place the Tron on its charging station." }] }, closed: true },
+  "Repariert": { ...base, goal: "repair", steps: steps(7).filter((s) => s.id !== "backup"), end: { tone: "good", text: { de: "Fertig: MowBite OS läuft auf dem Mäher. Weiter geht es in MowBite, hier im Browser oder in der App auf dem Handy.", en: "Done: MowBite OS runs on the mower. Go on in MowBite, here in the browser or in the app on your phone." }, link: "http://192.168.178.50/", keep: true,
+    more: [{ de: "Adresse im Heimnetz: http://192.168.178.50/ oder http://mowbite-7f3a.local/", en: "Address on your network: http://192.168.178.50/ or http://mowbite-7f3a.local/" },
+      { de: "Karte, Station, Zeitplan und Einstellungen sind noch da. In der App noch einmal einstellen: die Hardware einschalten, dazu weitere WLANs, SSH und automatische Updates, wenn du sie hattest.", en: "Map, dock, schedule and settings are still there. Set again in the app: switch the hardware on, and further Wi-Fi networks, SSH and automatic updates if you had them." },
+      { de: "Zum Schluss: das USB-Kabel abziehen, die Kamera-Einheit wieder aufsetzen und festschrauben, damit die Tron dicht bleibt, und die Tron auf ihre Ladestation stellen.", en: "To finish: unplug the USB cable, put the camera unit back on and screw it tight so the Tron stays sealed, then place the Tron on its charging station." }] }, closed: true },
   "Fertig im WLAN der Tron": { ...base, steps: IDS.map((id) => ({ id, state: "ok" })), end: { tone: "good", text: { de: "Fertig: MowBite OS läuft auf dem Mäher. Er ist aber noch nicht in deinem WLAN: in seinem eigenen WLAN http://10.42.0.1/ öffnen und in MowBite unter Einstellungen › Der Mäher selbst › WLAN dein WLAN wählen.", en: "Done: MowBite OS runs on the mower. It is not on your Wi-Fi yet: on its own Wi-Fi open http://10.42.0.1/ and choose your Wi-Fi in MowBite under Settings › The mower itself › WLAN." }, link: "http://10.42.0.1/", keep: true,
     more: [{ de: "Findet die Tron später kein WLAN mehr: die Taste Ein/OK oben fünfmal kurz hintereinander drücken (innerhalb von 5 Sekunden). Ein steigender Ton heißt, das WLAN der Tron ist für 30 Minuten offen. Die Taste nicht gedrückt halten, das schaltet die Tron aus.", en: "If the Tron can't find a Wi-Fi later: press the On/OK button on top five times quickly (within 5 seconds). A rising tone means the Tron's own Wi-Fi is open for 30 minutes. Don't hold the button, that switches the Tron off." },
       { de: "Zum Schluss: das USB-Kabel abziehen, die Kamera-Einheit wieder aufsetzen und festschrauben, damit die Tron dicht bleibt, und die Tron auf ihre Ladestation stellen.", en: "To finish: unplug the USB cable, put the camera unit back on and screw it tight so the Tron stays sealed, then place the Tron on its charging station." }] }, closed: true },
   "Abgebrochen": { ...base, steps: steps(3, "declined"), end: { tone: "bad", text: { de: "Nichts wurde geschrieben. Die Sicherung bleibt.", en: "Nothing was written. The backup stays." } }, closed: true },
 };
 
-const NEXT = { "USB-Treiber (Windows)": "Sichern", "Rückfrage vor dem Schreiben": "Schreiben", "Rückfrage mit Warnung": "Schreiben", "Anderes WLAN": "Schreiben", "Geprüft: jetzt installieren?": "Rückfrage vor dem Schreiben", "Fehler: Kabel": "Sichern", "Schreiben oder zurück": "Schreiben", "Start": "Verbinden", "Start: Fehler": "Verbinden" };
+const NEXT = { "USB-Treiber (Windows)": "Sichern", "Rückfrage vor dem Schreiben": "Schreiben", "Rückfrage mit Warnung": "Schreiben", "Rückfrage: reparieren": "Repariert", "Anderes WLAN": "Schreiben", "Geprüft: jetzt installieren?": "Rückfrage vor dem Schreiben", "Fehler: Kabel": "Sichern", "Schreiben oder zurück": "Schreiben", "Start": "Verbinden", "Start: Fehler": "Verbinden" };
 let current = "Start";
 
 function show(name) {
@@ -105,7 +118,7 @@ function show(name) {
 }
 
 // The PC of the start page: 13.9 GB free.
-window.previewSpace = (goal) => ({ free: 13.9e9, need: goal === "install" ? 28e9 : 25e9 });
+window.previewSpace = (goal) => ({ free: 13.9e9, need: { install: 28e9, check: 25e9, repair: 3e9 }[goal] });
 
 window.previewAnswer = (what, params) => {
   if (what === "pick_folder") {
@@ -130,5 +143,5 @@ for (const name of Object.keys(STATES)) {
 }
 const query = new URLSearchParams(location.search);
 show(query.get("state") || "Start");
-// ?goal=install|check|back chooses the goal on the start page.
+// ?goal=install|check|repair|back chooses the goal on the start page.
 document.querySelector(`#goals input[value="${query.get("goal")}"]`)?.click();

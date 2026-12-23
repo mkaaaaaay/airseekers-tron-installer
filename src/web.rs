@@ -154,7 +154,7 @@ pub struct View {
     pub lang: &'static str,
     pub view: &'static str,
     pub goal: &'static str,
-    /// What the owner reads before a goal, by goal_id.
+    /// What the owner reads before a goal, by its id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub before: BTreeMap<&'static str, Text>,
     pub store: String,
@@ -561,7 +561,7 @@ fn answer(request: &Request, port: u16, key: &str, shared: &Shared) -> Reply {
                     }
                 }
                 "space" => {
-                    let Some(goal) = goal_of(body["goal"].as_str().unwrap_or_default()) else {
+                    let Some(goal) = Goal::of(body["goal"].as_str().unwrap_or_default()) else {
                         return Reply::status("400 Bad Request");
                     };
                     let store = PathBuf::from(body["path"].as_str().unwrap_or_default().trim());
@@ -631,6 +631,14 @@ fn steps_of(goal: Goal) -> &'static [Step] {
             Step::FirstStart,
         ],
         Goal::Check => &[Step::Connect, Step::Backup, Step::Check],
+        Goal::Repair => &[
+            Step::Connect,
+            Step::Check,
+            Step::Agree,
+            Step::Prepare,
+            Step::Write,
+            Step::FirstStart,
+        ],
         Goal::Back => &[Step::Connect, Step::Write],
     }
 }
@@ -648,20 +656,6 @@ fn step_id(step: Step) -> &'static str {
         Step::KernelProbe | Step::KernelWrite | Step::KernelStart => "kernel",
         Step::Done => "done",
         Step::Stopped => "stopped",
-    }
-}
-
-pub fn goal_of(id: &str) -> Option<Goal> {
-    [Goal::Install, Goal::Check, Goal::Back]
-        .into_iter()
-        .find(|g| goal_id(*g) == id)
-}
-
-pub fn goal_id(goal: Goal) -> &'static str {
-    match goal {
-        Goal::Install => "install",
-        Goal::Check => "check",
-        Goal::Back => "back",
     }
 }
 
@@ -712,7 +706,7 @@ impl PageOwner {
         };
         owner.shared.update(|v| {
             v.view = "run";
-            v.goal = goal_id(goal);
+            v.goal = goal.id();
             v.start_error = None;
         });
         owner.mark("running");
@@ -968,7 +962,7 @@ impl Owner for PageOwner {
 
     fn goal(&self, goal: Goal) {
         self.goal.set(goal);
-        self.shared.update(|v| v.goal = goal_id(goal));
+        self.shared.update(|v| v.goal = goal.id());
         self.mark("running");
     }
 
@@ -1000,7 +994,7 @@ impl Owner for PageOwner {
             .app
             .borrow()
             .clone()
-            .filter(|_| ok && self.goal.get() == Goal::Install);
+            .filter(|_| ok && self.goal.get().installs());
         self.shared.set_setup_key(None);
         self.shared.update(|v| {
             v.question = None;
@@ -1236,7 +1230,7 @@ mod tests {
             )
         };
         let folder = dir.path().join("new");
-        for (goal, need) in [("install", 42), ("check", 30), ("back", 0)] {
+        for (goal, need) in [("install", 42), ("check", 30), ("repair", 12), ("back", 0)] {
             let reply = ask(goal, &folder);
             assert_eq!(reply.status, "200 OK");
             let room: Value = serde_json::from_slice(&reply.body).unwrap();
@@ -1351,6 +1345,20 @@ mod tests {
             (view.steps[2].state, view.steps[3].state),
             ("ok", "running")
         );
+    }
+
+    #[test]
+    fn a_repair_has_no_backup_step_and_ends_with_the_app() {
+        for (goal, steps, app) in [(Goal::Repair, 6, true), (Goal::Back, 2, false)] {
+            let shared = Arc::new(Shared::default());
+            let owner = PageOwner::new(shared.clone(), goal, &[]);
+            owner.app("http://mowbite-ab12.local/");
+            owner.end(true, "", &[]);
+            let view = shared.view.lock().unwrap();
+            assert_eq!((view.goal, view.steps.len()), (goal.id(), steps));
+            assert!(view.steps.iter().all(|s| s.id != "backup"));
+            assert_eq!(view.end.as_ref().unwrap().link.is_some(), app);
+        }
     }
 
     #[test]

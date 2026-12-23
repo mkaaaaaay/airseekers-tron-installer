@@ -1,6 +1,6 @@
-//! The command line of the text mode: install, check or back, the backup folder and the folder with the release
-//! files, which the installer downloads into the backup folder when none is given. Loads the release files against
-//! the built-in keys and asks the owner for the Wi-Fi.
+//! The command line of the text mode: the goal, the backup folder and the folder with the release files, which the
+//! installer downloads into the backup folder when none is given. Loads the release files against the built-in keys
+//! and asks the owner for the Wi-Fi.
 
 use crate::fetch::{self, Index};
 use crate::mower::{
@@ -19,9 +19,9 @@ use sha2::Digest;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mowbite-installer install|check|back <backup folder> [<release folder>] [--work <folder>]\n\
-     check saves the mower and checks it, it writes nothing. Without a release folder the installer downloads the \
-     newest release into the backup folder.";
+pub const USAGE: &str = "usage: mowbite-installer install|check|repair|back <backup folder> [<release folder>] [--work <folder>]\n\
+     check saves the mower and checks it, it writes nothing. repair writes MowBite OS again from the backup folder it \
+     was installed with. Without a release folder the installer downloads the newest release into the backup folder.";
 /// The release folder inside the backup folder when the installer downloads it.
 pub const DOWNLOADED: &str = "release";
 
@@ -60,14 +60,8 @@ pub fn parse(args: &[String]) -> Result<Args> {
         [goal, store, release] => (goal, PathBuf::from(store), Some(PathBuf::from(release))),
         _ => bail!(USAGE),
     };
-    let goal = match goal.as_str() {
-        "install" => Goal::Install,
-        "check" => Goal::Check,
-        "back" => Goal::Back,
-        _ => bail!(USAGE),
-    };
     Ok(Args {
-        goal,
+        goal: Goal::of(goal).context(USAGE)?,
         work: work.unwrap_or_else(|| store.join("work")),
         download: release.is_none(),
         release: release.unwrap_or_else(|| store.join(DOWNLOADED)),
@@ -108,10 +102,14 @@ pub fn store_in(picked: &Path) -> PathBuf {
     }
 }
 
-/// What a goal needs for the backup and the work files; the way back only reads the backup.
+/// What a goal needs for the backup and the work files; repair and the way back only read the backup.
 pub fn needs(goal: Goal, space: Space) -> Space {
     match goal {
         Goal::Install => space,
+        Goal::Repair => Space {
+            backup_bytes: 0,
+            ..space
+        },
         Goal::Check => Space {
             backup_bytes: space.backup_bytes,
             ..Space::default()
@@ -364,7 +362,7 @@ pub struct Prepared {
     pub inputs: Inputs,
 }
 
-/// Opens the backup folder, checks it and the release, and takes the Wi-Fi of the owner (install only).
+/// Opens the backup folder, checks it and the release, and takes the Wi-Fi of the owner (install and repair only).
 pub fn prepare<M: Mower>(
     mower: &M,
     args: &Args,
@@ -380,7 +378,7 @@ pub fn prepare<M: Mower>(
         &text::word("frame.keep_backup").replace("{folder}", &args.store.display().to_string()),
     );
     let (base, inputs) = match args.goal {
-        Goal::Install | Goal::Check => {
+        Goal::Install | Goal::Repair | Goal::Check => {
             let (base, base_number) = base(&args.release, signers, mower.id(), progress)?;
             let mut inputs = loaded(&args.release, signers)?;
             if let Some(needs) = os_needs_base(&inputs.bundles[0].path)? {
@@ -389,7 +387,7 @@ pub fn prepare<M: Mower>(
                     "the OS bundle needs base system {needs}, the release folder has {base_number}"
                 );
             }
-            if args.goal == Goal::Install {
+            if args.goal.installs() {
                 for_install(&args.store, owner, wifi, &mut inputs)?;
             }
             mower.check_inputs(&base, &inputs)?;
@@ -615,6 +613,7 @@ mod tests {
         );
         let a = args(&["back", "b", "r", "--work", "w"]).unwrap();
         assert_eq!((a.goal, a.work), (Goal::Back, PathBuf::from("w")));
+        assert_eq!(args(&["repair", "b"]).unwrap().goal, Goal::Repair);
         let a = args(&["check", "b"]).unwrap();
         assert_eq!(
             (a.goal, a.release, a.download),

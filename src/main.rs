@@ -1,5 +1,5 @@
 //! The installer: without arguments on a page in the browser, else in text mode:
-//! mowbite-installer install|check|back <backup folder> [<release folder>].
+//! mowbite-installer install|check|repair|back <backup folder> [<release folder>].
 
 use anyhow::{Context, Result};
 use mowbite_installer::cli::{self, Args};
@@ -12,7 +12,7 @@ use mowbite_installer::text::{Bar, Owner, explain, german, stopped, text_of, wor
 use mowbite_installer::tron::module::{SPACE, Tron, before, check_wifi};
 use mowbite_installer::tron::port::UsbPort;
 use mowbite_installer::tron::{tables, texts::TEXTS};
-use mowbite_installer::web::{Input, Note, PageOwner, Server, Shared, goal_id, goal_of, wifi_of};
+use mowbite_installer::web::{Input, Note, PageOwner, Server, Shared, wifi_of};
 use mowbite_installer::{fetch, release};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -113,9 +113,10 @@ fn newer_installer() -> Option<Note> {
     })
 }
 
-/// What the page sent to start: the goal and the backup folder, for install the Wi-Fi.
+/// What the page sent to start: the goal and the backup folder, for install and repair the Wi-Fi.
 fn start_args(params: &Value) -> Result<(Args, Option<Wifi>), &'static str> {
-    let goal = goal_of(params["goal"].as_str().unwrap_or_default()).ok_or("frame.store_missing")?;
+    let goal =
+        Goal::of(params["goal"].as_str().unwrap_or_default()).ok_or("frame.store_missing")?;
     let store = PathBuf::from(params["store"].as_str().unwrap_or_default().trim());
     if store.as_os_str().is_empty() {
         return Err("frame.store_missing");
@@ -123,16 +124,10 @@ fn start_args(params: &Value) -> Result<(Args, Option<Wifi>), &'static str> {
     if !cli::store_fits(&store) {
         return Err("frame.store_foreign");
     }
-    let wifi = match goal {
-        Goal::Install => {
-            let wifi = wifi_of(params);
-            if wifi.name.is_empty() {
-                return Err("frame.wifi_missing");
-            }
-            Some(wifi)
-        }
-        Goal::Check | Goal::Back => None,
-    };
+    let wifi = goal.installs().then(|| wifi_of(params));
+    if wifi.as_ref().is_some_and(|wifi| wifi.name.is_empty()) {
+        return Err("frame.wifi_missing");
+    }
     let release = store.join(cli::DOWNLOADED);
     // The way back needs only the tables and the loader; without a release folder they are loaded too.
     let download = goal != Goal::Back || !release.join("tables.json").is_file();
@@ -224,9 +219,9 @@ async fn page_mode() -> Result<bool> {
     shared.update(|v| {
         v.lang = if german() { "de" } else { "en" };
         v.view = "start";
-        for goal in [Goal::Install, Goal::Check, Goal::Back] {
+        for goal in Goal::ALL {
             v.before
-                .insert(goal_id(goal), text_of(TEXTS, before(goal)).to_owned());
+                .insert(goal.id(), text_of(TEXTS, before(goal)).to_owned());
         }
         v.store = default_store().display().to_string();
         v.wifi_now = wifi_now;
@@ -295,12 +290,16 @@ mod tests {
     async fn a_folder_that_does_not_fit_the_goal_ends_at_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let refused = async |goal: &str, store: &Path| {
-            let params = serde_json::json!({"goal": goal, "store": store.to_str().unwrap()});
+            let params = serde_json::json!({
+                "goal": goal, "store": store.to_str().unwrap(), "wifi_name": "Heim", "wifi_key": "geheim123",
+            });
             let shared = Arc::new(Shared::default());
             page_run(&shared, &params).await.unwrap_err().text
         };
         for store in [dir.path(), &dir.path().join("missing")] {
-            assert_eq!(refused("back", store).await, word("frame.no_backup"));
+            for goal in ["back", "repair"] {
+                assert_eq!(refused(goal, store).await, word("frame.no_backup"));
+            }
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         let mut run = Run::new("tron", Goal::Install);
