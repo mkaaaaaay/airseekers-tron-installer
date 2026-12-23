@@ -42,7 +42,8 @@ fn tron(
     {
         // Without a way to GitHub a release loaded before serves; each of its files is checked again below.
         if cli::tables(&args.release, signers, "tron").is_err() {
-            return Err(error.context("frame.download_failed"));
+            let why = fetch::failed(&error);
+            return Err(error.context(why));
         }
         progress.step("release.kept");
     }

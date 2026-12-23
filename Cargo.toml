@@ -27,9 +27,11 @@ tar = { version = "0.4", default-features = false }
 ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "std"] }
 tokio = { version = "1", features = ["rt", "macros", "net", "time"] }
 zstd = "0.13"
-ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+ureq = { version = "3.5.2", default-features = false, features = ["platform-verifier", "rustls", "win-system-proxy"] }
 
 [dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }
 

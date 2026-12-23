@@ -448,6 +448,15 @@ const FRAME: &[(&str, &str, &str)] = &[
          installer again.",
     ),
     (
+        "frame.download_untrusted",
+        "Das Zertifikat von GitHub wurde nicht anerkannt. Zuerst Datum und Uhrzeit dieses PCs prüfen. Stimmen sie, \
+         liest ein Virenscanner oder ein Firmennetz die Verbindung mit, und dieser PC kennt dessen Zertifikat nicht: \
+         den Installer in einem anderen Netz starten, zum Beispiel über ein Handy.",
+        "The certificate of GitHub was not accepted. First check date and time of this PC. If they are right, a virus \
+         scanner or a company network reads the connection, and this PC does not know its certificate: start the \
+         installer on another network, over a phone for example.",
+    ),
+    (
         "frame.ask_wifi_name",
         "Name deines WLANs:",
         "Name of your Wi-Fi:",

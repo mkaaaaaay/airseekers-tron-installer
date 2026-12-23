@@ -156,7 +156,8 @@ permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig
 1. **Gets the release**: downloads the newest signed release from
    [mowbite-releases](https://github.com/mkaaaaaay/mowbite-releases) into the backup folder (about 220 MB), unless
    you give it a release folder. It takes the newest stable release, or the newest preview while there is no stable
-   one. Then checks the PC: room for the backup and the work files.
+   one. The download goes through the proxy set on the PC, and where a virus scanner or a company network reads the
+   connection, the certificates the PC trusts count. Then checks the PC: room for the backup and the work files.
 2. **Finds the Tron** in its USB mode. On Windows it sets up the WinUSB driver once, if the Tron has none yet.
 3. **Backs it up**: the whole flash once, the system and every boot area a second time, compared by sha256. A backup
    that was started is resumed, never replaced.

@@ -10,9 +10,11 @@ use crate::tron::identity::firmware_number;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use ureq::tls::{RootCerts, TlsConfig};
 
 pub const RELEASES: &str = "https://github.com/mkaaaaaay/mowbite-releases/releases/download/";
 /// Where the newest installer is: GitHub leads from here to the page of its release.
@@ -38,30 +40,88 @@ pub trait Source {
 }
 
 pub struct Https {
-    agent: ureq::Agent,
+    /// With the root certificates built into the installer.
+    built_in: ureq::Agent,
+    /// With those this PC trusts: a virus scanner or company network that reads the connection shows one of its own.
+    of_the_pc: ureq::Agent,
+    /// Once only those of the PC did, no request tries the others any more.
+    needs_the_pc: Cell<bool>,
 }
 
 impl Https {
     pub fn new() -> Self {
-        let config = ureq::Agent::config_builder()
-            .https_only(true)
-            .user_agent(concat!("mowbite-installer/", env!("CARGO_PKG_VERSION")))
-            .timeout_connect(Some(Duration::from_secs(30)))
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_per_read(Some(Duration::from_secs(60)))
-            .build();
+        Self::trusting(RootCerts::PlatformVerifier)
+    }
+
+    fn trusting(pc: RootCerts) -> Self {
+        let agent = |roots| -> ureq::Agent {
+            ureq::Agent::config_builder()
+                .https_only(true)
+                .tls_config(TlsConfig::builder().root_certs(roots).build())
+                .user_agent(concat!("mowbite-installer/", env!("CARGO_PKG_VERSION")))
+                .timeout_connect(Some(Duration::from_secs(30)))
+                .timeout_recv_response(Some(Duration::from_secs(60)))
+                .timeout_per_read(Some(Duration::from_secs(60)))
+                .build()
+                .into()
+        };
         Https {
-            agent: config.into(),
+            built_in: agent(RootCerts::WebPki),
+            of_the_pc: agent(pc),
+            needs_the_pc: Cell::new(false),
+        }
+    }
+
+    /// Asks with the built-in roots, and where they refuse the certificate with those of the PC. What is downloaded
+    /// is checked by its own signature either way.
+    fn ask<T>(
+        &self,
+        call: impl Fn(&ureq::Agent) -> Result<T, ureq::Error>,
+    ) -> Result<T, ureq::Error> {
+        if self.needs_the_pc.get() {
+            return call(&self.of_the_pc);
+        }
+        match call(&self.built_in) {
+            Err(refused) if untrusted(&refused) => {
+                let answer = call(&self.of_the_pc);
+                self.needs_the_pc.set(answer.is_ok());
+                answer
+            }
+            answer => answer,
         }
     }
 
     /// The version of the newest installer when it is newer than this one; None also without an answer.
     pub fn newer_installer(&self) -> Option<String> {
-        let request = self.agent.get(INSTALLER).config();
-        let request = request.max_redirects(0).timeout_global(Some(ANSWER));
-        let answer = request.build().call().ok()?;
+        let answer = self.ask(|agent| {
+            let request = agent.get(INSTALLER).config();
+            let request = request.max_redirects(0).timeout_global(Some(ANSWER));
+            request.build().call()
+        });
+        let answer = answer.ok()?;
         let page = answer.headers().get("location")?.to_str().ok()?;
         newer(page, env!("CARGO_PKG_VERSION"))
+    }
+}
+
+/// Whether the certificate of the other side was refused, also because this PC has none to check it with.
+fn untrusted(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::Rustls(_) => true,
+        ureq::Error::Io(io) => matches!(
+            io.get_ref().and_then(|e| e.downcast_ref()),
+            Some(rustls::Error::InvalidCertificate(_))
+        ),
+        _ => false,
+    }
+}
+
+/// Code of the text for a download that failed.
+pub fn failed(error: &anyhow::Error) -> &'static str {
+    if error.downcast_ref().is_some_and(untrusted) {
+        "frame.download_untrusted"
+    } else {
+        "frame.download_failed"
     }
 }
 
@@ -86,7 +146,9 @@ impl Source for Https {
         progress: &dyn Progress,
     ) -> Result<()> {
         let url = format!("{RELEASES}{path}");
-        let response = self.agent.get(&url).call().with_context(|| url.clone())?;
+        let response = self
+            .ask(|agent| agent.get(&url).call())
+            .with_context(|| url.clone())?;
         let total = response
             .headers()
             .get("content-length")
@@ -565,6 +627,91 @@ mod tests {
 
     fn sha(data: &[u8]) -> String {
         crate::store::hex(&Sha256::digest(data))
+    }
+
+    /// Of 127.0.0.1, signed by nobody else; like its key only for the tests here.
+    const CERT: &str = "-----BEGIN CERTIFICATE-----
+MIIBYTCCAQigAwIBAgIUfbZM/e+aepT3QhSjh6Pd6Q8rP6swCgYIKoZIzj0EAwIw
+DzENMAsGA1UEAwwEdGVzdDAgFw0yNjEyMjMxOTQxNTNaGA8yMTI2MTEyOTE5NDE1
+M1owDzENMAsGA1UEAwwEdGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLzN
+9XJx5NOxI+5qBhs0XaAhMFO5tJic3E/tAsQCLS0EIQYDcgA+KkdZADhIGCgzlgtq
+4cZOG7tRVq4miqJVK1ujQDA+MAwGA1UdEwEB/wQCMAAwDwYDVR0RBAgwBocEfwAA
+ATAdBgNVHQ4EFgQUJqN4pQB+WVvY+hd7rVjS4PmS//4wCgYIKoZIzj0EAwIDRwAw
+RAIgGOcFVE+ay4hi2B7mULfA3+0ALih+uJZ9Ri/FInDpn9cCICsrwGIl1RuzhdPJ
+UQRofRcNS1gB+Y7TWCBh+N62MsIF
+-----END CERTIFICATE-----";
+    const KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgwzBy5PTI+qxEko37
+vPcV7JtvSocGdoye50ftXX4Cy2mhRANCAAS8zfVyceTTsSPuagYbNF2gITBTubSY
+nNxP7QLEAi0tBCEGA3IAPipHWQA4SBgoM5YLauHGThu7UVauJoqiVStb
+-----END PRIVATE KEY-----";
+
+    /// Answers every request with that certificate; the address of the server.
+    fn https_server() -> String {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let cert = CertificateDer::from_pem_slice(CERT.as_bytes()).unwrap();
+        let key = PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("https://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let tls = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut stream = rustls::StreamOwned::new(tls, stream.unwrap());
+                // A client that refuses the certificate hangs up here.
+                if stream.read(&mut [0; 4096]).is_ok() {
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+                }
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn a_connection_someone_reads_works_with_the_certificates_of_the_pc() {
+        let server = https_server();
+        let known = ureq::tls::Certificate::from_pem(CERT.as_bytes()).unwrap();
+        let https = Https::trusting([known].into());
+        let calls = Cell::new(0);
+        let get = |agent: &ureq::Agent| {
+            calls.set(calls.get() + 1);
+            agent.get(&server).call()
+        };
+        https.ask(get).unwrap();
+        assert_eq!(calls.get(), 2);
+        https.ask(get).unwrap();
+        assert_eq!(calls.get(), 3, "the built-in ones are not asked again");
+    }
+
+    #[test]
+    fn a_certificate_nobody_knows_is_told_apart_from_no_connection() {
+        let why = |https: &Https, url: &str| {
+            let answer = https.ask(|agent| agent.get(url).call());
+            failed(&answer.with_context(|| url.to_owned()).unwrap_err())
+        };
+        let server = https_server();
+        let https = Https::trusting([].into());
+        assert_eq!(why(&https, &server), "frame.download_untrusted");
+        assert!(
+            !https.needs_the_pc.get(),
+            "the next request tries both again"
+        );
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert_eq!(
+            why(&https, &format!("https://{nobody}/")),
+            "frame.download_failed"
+        );
     }
 
     struct Release {
