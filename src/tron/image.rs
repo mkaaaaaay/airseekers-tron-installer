@@ -4,7 +4,7 @@
 use super::pack;
 use crate::disk::{Bounded, Disk, SECTOR, Window};
 use crate::mower::{BaseImage, Cancel, NothingWritten, Part, Progress, WritePlan};
-use crate::store::sha256_file;
+use crate::store::{Done, sha256_of};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -18,7 +18,11 @@ static ZEROS: [u8; SPARSE_BLOCK] = [0; SPARSE_BLOCK];
 
 /// Copies `src` into the new, empty file `dst` and leaves zero blocks as holes where the file system supports it;
 /// `seen` gets every byte in order. Returns the length.
-fn copy_sparse(src: &mut dyn Read, dst: &mut File, mut seen: impl FnMut(&[u8])) -> Result<u64> {
+fn copy_sparse(
+    src: &mut dyn Read,
+    dst: &mut File,
+    mut seen: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<u64> {
     mark_sparse(dst);
     let mut buf = vec![0u8; COPY];
     let mut len = 0u64;
@@ -27,7 +31,7 @@ fn copy_sparse(src: &mut dyn Read, dst: &mut File, mut seen: impl FnMut(&[u8])) 
         if n == 0 {
             break;
         }
-        seen(&buf[..n]);
+        seen(&buf[..n])?;
         for block in buf[..n].chunks(SPARSE_BLOCK) {
             if block == &ZEROS[..block.len()] {
                 dst.seek(SeekFrom::Current(block.len() as i64))?;
@@ -73,7 +77,8 @@ pub fn room(base: &BaseImage) -> u64 {
 
 /// Copies the base image to `out` while checking its sha256, then writes the pack over the reserved file, piece by
 /// piece in file order; the first piece must still start with the empty mark. Returns the sha256 of the result.
-pub fn fill_base(base: &BaseImage, filled_pack: &[u8], out: &Path) -> Result<String> {
+/// `done` gets the length of the image twice: once copied, once read again for the sha256.
+pub fn fill_base(base: &BaseImage, filled_pack: &[u8], out: &Path, done: Done) -> Result<String> {
     ensure!(
         filled_pack.len() as u64 == room(base),
         "pack is {} bytes, the base reserves {}",
@@ -90,7 +95,10 @@ pub fn fill_base(base: &BaseImage, filled_pack: &[u8], out: &Path) -> Result<Str
         .open(out)
         .with_context(|| format!("create {}", out.display()))?;
     let mut hash = Sha256::new();
-    let len = copy_sparse(&mut src, &mut dst, |b| hash.update(b))?;
+    let len = copy_sparse(&mut src, &mut dst, |b| {
+        hash.update(b);
+        done(b.len() as u64)
+    })?;
     ensure!(
         format!("{:x}", hash.finalize()) == base.sha256,
         "the base image is not the signed one"
@@ -126,7 +134,7 @@ pub fn fill_base(base: &BaseImage, filled_pack: &[u8], out: &Path) -> Result<Str
     }
     dst.sync_all()?;
     drop(dst);
-    sha256_file(out)
+    sha256_of(File::open(out)?, done)
 }
 
 /// The only partitions the installer ever writes. uboot, misc and all before the first partition hold the loader
@@ -265,6 +273,17 @@ mod tests {
         }
     }
 
+    fn fill(base: &BaseImage, filled_pack: &[u8], out: &Path) -> Result<String> {
+        let mut bytes = 0;
+        let sum = fill_base(base, filled_pack, out, &mut |n| {
+            bytes += n;
+            Ok(())
+        })?;
+        // A bar over the copy and the sha256 ends full.
+        assert_eq!(bytes, 2 * out.metadata()?.len());
+        Ok(sum)
+    }
+
     /// Hands out the data in uneven reads, so zero runs do not line up with the copy blocks.
     struct Uneven<'a>(&'a [u8]);
     impl Read for Uneven<'_> {
@@ -286,7 +305,11 @@ mod tests {
         let path = dir.path().join("out.img");
         let mut out = File::create_new(&path).unwrap();
         let mut seen = Sha256::new();
-        let len = copy_sparse(&mut Uneven(&data), &mut out, |b| seen.update(b)).unwrap();
+        let len = copy_sparse(&mut Uneven(&data), &mut out, |b| {
+            seen.update(b);
+            Ok(())
+        })
+        .unwrap();
         drop(out);
         assert_eq!(len, data.len() as u64);
         assert_eq!(seen.finalize(), Sha256::digest(&data));
@@ -317,8 +340,8 @@ mod tests {
         let filled = vec![0xA5u8; 4096];
         let (a, b) = (dir.path().join("a.img"), dir.path().join("b.img"));
         assert_eq!(
-            fill_base(&raw, &filled, &a).unwrap(),
-            fill_base(&packed, &filled, &b).unwrap()
+            fill(&raw, &filled, &a).unwrap(),
+            fill(&packed, &filled, &b).unwrap()
         );
         assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
         // A packed file that unpacks to something else is refused like a wrong raw one.
@@ -328,7 +351,7 @@ mod tests {
             zstd::encode_all(&[0u8; 65536][..], 3).unwrap(),
         )
         .unwrap();
-        assert!(fill_base(&packed, &filled, &dir.path().join("c.img")).is_err());
+        assert!(fill(&packed, &filled, &dir.path().join("c.img")).is_err());
         // A packed file cut short ends in an error while it is read, never in a shorter image.
         for cut in [whole.len() - 1, whole.len() / 2, 5] {
             std::fs::write(&packed.path, &whole[..cut]).unwrap();
@@ -337,7 +360,7 @@ mod tests {
                 .and_then(|mut r| Ok(r.read_to_end(&mut got)?));
             assert!(read.is_err(), "cut at {cut}: {} bytes read", got.len());
             let out = dir.path().join(format!("cut-{cut}.img"));
-            assert!(fill_base(&packed, &filled, &out).is_err());
+            assert!(fill(&packed, &filled, &out).is_err());
         }
     }
 
@@ -348,7 +371,7 @@ mod tests {
         let out = dir.path().join("rootfs.img");
         let mut filled = vec![0xabu8; 2048];
         filled.extend_from_slice(&[0xcd; 2048]);
-        let sum = fill_base(&b, &filled, &out).unwrap();
+        let sum = fill(&b, &filled, &out).unwrap();
         let img = std::fs::read(&out).unwrap();
         assert_eq!(sum, format!("{:x}", Sha256::digest(&img)));
         assert!(img[..8192].iter().chain(&img[22528..]).all(|&x| x == 0x55));
@@ -364,20 +387,20 @@ mod tests {
         let mut b = base(dir.path(), pack::EMPTY);
         b.sha256 = "0".repeat(64);
         assert!(
-            fill_base(&b, &[0; 4096], &dir.path().join("a.img"))
+            fill(&b, &[0; 4096], &dir.path().join("a.img"))
                 .unwrap_err()
                 .to_string()
                 .contains("not the signed")
         );
         let b = base(dir.path(), b"MOWBITE-PACK 1\n");
         assert!(
-            fill_base(&b, &[0; 4096], &dir.path().join("b.img"))
+            fill(&b, &[0; 4096], &dir.path().join("b.img"))
                 .unwrap_err()
                 .to_string()
                 .contains("empty mark")
         );
         let b = base(dir.path(), pack::EMPTY);
-        assert!(fill_base(&b, &[0; 100], &dir.path().join("c.img")).is_err());
+        assert!(fill(&b, &[0; 100], &dir.path().join("c.img")).is_err());
     }
 
     /// 100 sectors: the loader before 10, uboot, misc, rootfs 40..69, boot 70..89, recovery 90..99.

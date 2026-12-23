@@ -7,7 +7,7 @@
 use crate::run::Goal;
 use crate::secret::Secret;
 use crate::store::Store;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +29,44 @@ impl Cancel {
     }
     pub fn is_set(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Counts the bytes of a step for its bar and ends the step once the owner cancelled.
+pub struct Meter<'a> {
+    cancel: &'a Cancel,
+    progress: Option<&'a dyn Progress>,
+    total: u64,
+    done: u64,
+}
+
+impl<'a> Meter<'a> {
+    pub fn new(progress: &'a dyn Progress, cancel: &'a Cancel, total: u64) -> Self {
+        Meter {
+            cancel,
+            progress: Some(progress),
+            total,
+            done: 0,
+        }
+    }
+
+    /// For what takes no time worth a bar.
+    pub fn silent(cancel: &'a Cancel) -> Self {
+        Meter {
+            cancel,
+            progress: None,
+            total: 0,
+            done: 0,
+        }
+    }
+
+    pub fn add(&mut self, bytes: u64) -> Result<()> {
+        ensure!(!self.cancel.is_set(), "cancelled");
+        self.done = self.total.min(self.done + bytes);
+        if let Some(progress) = self.progress {
+            progress.bytes(self.done, self.total);
+        }
+        Ok(())
     }
 }
 
@@ -405,5 +443,19 @@ mod tests {
         assert!(!plan(50, 100).fits());
         assert!(!plan(101, 100).fits());
         assert!(!plan(0, 100).fits());
+    }
+
+    #[test]
+    fn a_bar_ends_full_and_a_cancel_ends_the_step() {
+        let (bars, cancel) = (crate::testing::Bars::default(), Cancel::default());
+        bars.step("x");
+        let mut meter = Meter::new(&bars, &cancel, 10);
+        meter.add(4).unwrap();
+        assert_eq!(bars.last("x"), Some((4, 10)));
+        meter.add(7).unwrap();
+        assert_eq!(bars.last("x"), Some((10, 10)));
+        cancel.set();
+        assert_eq!(meter.add(1).unwrap_err().to_string(), "cancelled");
+        assert!(Meter::silent(&cancel).add(1).is_err());
     }
 }

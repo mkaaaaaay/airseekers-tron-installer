@@ -177,7 +177,7 @@ impl Run {
             return Ok(None);
         }
         let store = Store::open(store_root)?;
-        store.verify(BACKUP_FILE)?;
+        store.verify(BACKUP_FILE, &mut |_| Ok(()))?;
         let text = std::fs::read(store.path(BACKUP_FILE)?)?;
         let d: Described = serde_json::from_slice(&text).context(BACKUP_FILE)?;
         let mut run = Run::new(&d.mower, goal);

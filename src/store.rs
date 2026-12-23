@@ -3,6 +3,8 @@
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +15,8 @@ pub const MARK: &str = ".mowbite-backup";
 
 pub struct Store {
     root: PathBuf,
+    /// Finished files this run of the program read whole and found as they were saved.
+    good: RefCell<HashSet<String>>,
 }
 
 /// A file being written; it counts only after finish().
@@ -27,11 +31,26 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = File::open(path).with_context(|| path.display().to_string())?;
+/// Gets the bytes a longer read did since the last call; an error ends the read.
+pub type Done<'a> = &'a mut dyn FnMut(u64) -> Result<()>;
+
+/// sha256 of all that `read` gives.
+pub fn sha256_of(mut read: impl Read, done: Done) -> Result<String> {
     let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash)?;
-    Ok(hex(&hash.finalize()))
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = read.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hex(&hash.finalize()));
+        }
+        hash.update(&buf[..n]);
+        done(n as u64)?;
+    }
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    sha256_of(file, &mut |_| Ok(()))
 }
 
 fn check_name(name: &str) -> Result<()> {
@@ -115,6 +134,7 @@ impl Store {
         }
         Ok(Store {
             root: root.to_path_buf(),
+            good: RefCell::default(),
         })
     }
 
@@ -147,26 +167,37 @@ impl Store {
     }
 
     /// Reads the whole file and compares it with its line in SHA256SUMS; use the file only after this passed.
-    pub fn verify(&self, name: &str) -> Result<()> {
+    pub fn verify(&self, name: &str, done: Done) -> Result<()> {
         check_name(name)?;
         let Some(want) = self.recorded(name)? else {
             bail!("{name} is not finished")
         };
-        let mut file = File::open(self.root.join(name))?;
-        let mut hash = Sha256::new();
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-        }
-        let got = hex(&hash.finalize());
+        let got = sha256_of(File::open(self.root.join(name))?, done)?;
         if got != want {
+            self.good.borrow_mut().remove(name);
             bail!("{name} changed since the backup: sha256 {got}, recorded {want}");
         }
+        self.found_good(name);
         Ok(())
+    }
+
+    /// As verify, but once in a run of the program: enough to read the file for the checks and the new system. What
+    /// is written back onto a mower goes through verify.
+    pub fn verify_once(&self, name: &str, done: Done) -> Result<()> {
+        if self.good.borrow().contains(name) {
+            return Ok(());
+        }
+        self.verify(name, done)
+    }
+
+    /// The finished file was read whole and is what was saved.
+    pub fn found_good(&self, name: &str) {
+        self.good.borrow_mut().insert(name.to_owned());
+    }
+
+    /// Bytes of a file in the folder, 0 without it.
+    pub fn size(&self, name: &str) -> u64 {
+        std::fs::metadata(self.root.join(name)).map_or(0, |m| m.len())
     }
 
     /// Removes a file left unfinished by an abort, so create_new can start it again; a finished one stays.
@@ -252,13 +283,13 @@ mod tests {
         let mut store = Store::open(dir.path()).unwrap();
         let mut f = store.create_new("rootfs.img").unwrap();
         f.write(b"abc").unwrap();
-        assert!(store.verify("rootfs.img").is_err());
+        assert!(store.verify("rootfs.img", &mut |_| Ok(())).is_err());
         let sum = f.finish().unwrap();
         assert_eq!(
             sum,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        store.verify("rootfs.img").unwrap();
+        store.verify("rootfs.img", &mut |_| Ok(())).unwrap();
     }
 
     #[test]
@@ -279,8 +310,36 @@ mod tests {
         f.write(b"original").unwrap();
         f.finish().unwrap();
         std::fs::write(dir.path().join("boot.img"), b"changed!").unwrap();
-        let err = store.verify("boot.img").unwrap_err().to_string();
-        assert!(err.contains("changed since the backup"), "{err}");
+        let err = store.verify("boot.img", &mut |_| Ok(())).unwrap_err();
+        assert!(
+            err.to_string().contains("changed since the backup"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_file_is_read_once_for_the_checks_and_again_before_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let mut f = store.create_new("boot.img").unwrap();
+        f.write(b"original").unwrap();
+        f.finish().unwrap();
+        let read = |store: &Store| {
+            let mut bytes = 0;
+            let mut count = |n| {
+                bytes += n;
+                Ok(())
+            };
+            store.verify_once("boot.img", &mut count).unwrap();
+            bytes
+        };
+        assert_eq!(store.size("boot.img"), 8);
+        assert_eq!((read(&store), read(&store)), (8, 0));
+        // Another run of the program reads it again, and so does verify.
+        assert_eq!(read(&Store::open(dir.path()).unwrap()), 8);
+        std::fs::write(dir.path().join("boot.img"), b"changed!").unwrap();
+        assert!(store.verify("boot.img", &mut |_| Ok(())).is_err());
+        assert!(store.verify_once("boot.img", &mut |_| Ok(())).is_err());
     }
 
     #[test]
@@ -306,7 +365,7 @@ mod tests {
         whole.write(b"abc").unwrap();
         whole.finish().unwrap();
         assert!(store.discard_unfinished("a.img").is_err());
-        store.verify("a.img").unwrap();
+        store.verify("a.img", &mut |_| Ok(())).unwrap();
         assert!(store.discard_unfinished("../x").is_err());
     }
 }

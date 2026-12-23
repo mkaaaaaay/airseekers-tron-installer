@@ -17,6 +17,38 @@ impl Log for Quiet {
     fn info(&self, _: &'static str, _: &str) {}
 }
 
+/// Keeps how far each step came: its code, then its bars.
+#[derive(Default)]
+pub struct Bars(RefCell<Vec<Bar>>);
+enum Bar {
+    Step(&'static str),
+    Bytes(u64, u64),
+}
+impl Progress for Bars {
+    fn step(&self, code: &'static str) {
+        self.0.borrow_mut().push(Bar::Step(code));
+    }
+    fn bytes(&self, done: u64, total: u64) {
+        self.0.borrow_mut().push(Bar::Bytes(done, total));
+    }
+}
+impl Bars {
+    /// The last bar of the step when it ran last, None without one.
+    pub fn last(&self, code: &str) -> Option<(u64, u64)> {
+        let bars = self.0.borrow();
+        let at = bars
+            .iter()
+            .rposition(|b| matches!(b, Bar::Step(c) if *c == code))?;
+        bars[at + 1..]
+            .iter()
+            .map_while(|b| match b {
+                Bar::Bytes(done, total) => Some((*done, *total)),
+                Bar::Step(_) => None,
+            })
+            .last()
+    }
+}
+
 /// A mower whose answers the test sets; calls lists what ran.
 #[derive(Default)]
 pub struct Fake {
@@ -190,6 +222,7 @@ pub struct World {
     pub cancel: Cancel,
     pub base: BaseImage,
     pub inputs: Inputs,
+    pub bars: Bars,
 }
 
 impl World {
@@ -220,6 +253,7 @@ impl World {
                 install_id: Secret::new("0123456789abcdef0123456789abcdef".into()),
                 ..Inputs::none()
             },
+            bars: Bars::default(),
         }
     }
 
@@ -233,7 +267,7 @@ impl World {
             store: &mut self.store,
             work: &self.work,
             tables: &self.tables,
-            progress: &Quiet,
+            progress: &self.bars,
             cancel: &self.cancel,
             log: &Quiet,
             written: driver.run.last_written(),

@@ -1,10 +1,10 @@
 //! Back to the vendor system: prove that the backup belongs to this flash, then write the saved partitions this
 //! folder changed back into their windows. misc is left out of the proof because the loader writes it on restarts.
 
-use super::backup::{Area, areas, file_name, open_raw, raw_sha256, read_area};
+use super::backup::{Area, areas, file_name, read_area, unpack};
 use crate::disk::Disk;
-use crate::mower::{Backup, Cancel, Part, Progress, WritePlan};
-use crate::store::Store;
+use crate::mower::{Backup, Cancel, Meter, Part, Progress, WritePlan};
+use crate::store::{Store, sha256_of};
 use anyhow::{Context, Result, ensure};
 
 /// Areas MowBite OS itself never writes; their sha256 ties a backup to one device. The installer writes boot and
@@ -53,7 +53,13 @@ pub async fn belongs_here<D: Disk>(
             .iter()
             .find(|a| a.name == *name)
             .with_context(|| format!("no area {name}"))?;
-        let got = read_area(disk, area, &Cancel::default(), &mut |_| {}, &mut |_| Ok(())).await?;
+        let got = read_area(
+            disk,
+            area,
+            &mut Meter::silent(&Cancel::default()),
+            &mut |_| Ok(()),
+        )
+        .await?;
         ensure!(
             got == *want,
             "{name} differs from the backup: this backup belongs to another mower"
@@ -68,6 +74,7 @@ pub fn plan(
     store: &Store,
     backup: &Backup,
     name: &str,
+    cancel: &Cancel,
     progress: &dyn Progress,
 ) -> Result<(WritePlan, impl std::io::Read + use<>)> {
     let part = backup
@@ -82,12 +89,9 @@ pub fn plan(
         .find(|(f, _)| *f == file)
         .with_context(|| format!("{file} is not in the backup"))?;
     let sectors = part.last_sector - part.first_sector + 1;
-    let total = sectors * 512;
-    let mut done = 0;
-    let unpacked = raw_sha256(store, &file, &mut |n| {
-        done += n;
-        progress.bytes(done.min(total), total);
-    })?;
+    let mut meter = Meter::new(progress, cancel, store.size(&file) + sectors * 512);
+    store.verify(&file, &mut |n| meter.add(n))?;
+    let unpacked = sha256_of(unpack(store, &file)?, &mut |n| meter.add(n))?;
     ensure!(
         unpacked == *sha256,
         "{file} does not unpack to the rootfs that was saved"
@@ -101,7 +105,7 @@ pub fn plan(
         sha256: sha256.clone(),
         also: Vec::new(),
     };
-    Ok((plan, open_raw(store, &file)?))
+    Ok((plan, unpack(store, &file)?))
 }
 
 #[cfg(test)]
@@ -161,7 +165,7 @@ mod tests {
 
         let mut disk = FileDisk::open(&flash, vec![]).unwrap();
         belongs_here(&mut disk, &table(), &b, &[]).await.unwrap();
-        let (plan, mut src) = plan(&store, &b, "rootfs", &Quiet).unwrap();
+        let (plan, mut src) = plan(&store, &b, "rootfs", &Cancel::default(), &Quiet).unwrap();
         write_and_verify(disk, &table(), &mut src, &plan, &Cancel::default(), &Quiet)
             .await
             .unwrap();
@@ -205,7 +209,7 @@ mod tests {
         assert!(err.to_string().contains("no fingerprint of uboot"), "{err}");
 
         std::fs::write(store.path("rootfs.img.zst").unwrap(), vec![0u8; 120 * 512]).unwrap();
-        let Err(err) = plan(&store, &b, "rootfs", &Quiet) else {
+        let Err(err) = plan(&store, &b, "rootfs", &Cancel::default(), &Quiet) else {
             panic!("a changed backup file passed");
         };
         assert!(

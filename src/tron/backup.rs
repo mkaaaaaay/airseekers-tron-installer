@@ -4,9 +4,9 @@
 
 use super::seekable::{FrameWriter, SeekableReader};
 use crate::disk::{Disk, SECTOR};
-use crate::mower::{Backup, Cancel, Part, Progress};
-use crate::store::{NewFile, Store};
-use anyhow::{Context, Result, bail, ensure};
+use crate::mower::{Backup, Cancel, Meter, Part, Progress};
+use crate::store::{Done, NewFile, Store, sha256_of};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -93,24 +93,21 @@ pub fn areas(table: &[Part], disk_sectors: u64) -> Result<Vec<Area>> {
 pub async fn read_area<D: Disk>(
     disk: &mut D,
     area: &Area,
-    cancel: &Cancel,
-    done: &mut dyn FnMut(u64),
+    meter: &mut Meter<'_>,
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
 ) -> Result<String> {
+    meter.add(0)?;
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; (READ_SECTORS * SECTOR) as usize];
     let mut at = 0;
     while at < area.sectors {
-        if cancel.is_set() {
-            bail!("cancelled");
-        }
         let n = READ_SECTORS.min(area.sectors - at);
         let piece = &mut buf[..(n * SECTOR) as usize];
         disk.read(area.first + at, piece).await?;
         hash.update(&*piece);
         sink(piece)?;
         at += n;
-        done(n * SECTOR);
+        meter.add(n * SECTOR)?;
     }
     Ok(format!("{:x}", hash.finalize()))
 }
@@ -127,36 +124,24 @@ impl Write for ToFile {
     }
 }
 
-/// The raw bytes of a saved area, after its file passed the check against SHA256SUMS.
-pub fn open_raw(store: &Store, name: &str) -> Result<impl Read + use<>> {
-    store.verify(name)?;
+/// The raw bytes of a saved area whose file the caller checked.
+pub fn unpack(store: &Store, name: &str) -> Result<impl Read + use<>> {
     Ok(zstd::Decoder::new(File::open(store.path(name)?)?)?)
 }
 
-/// Random reads of a saved area, after its file passed the check against SHA256SUMS.
-pub fn open_seekable(store: &Store, name: &str) -> Result<SeekableReader> {
-    store.verify(name)?;
+/// The raw bytes of a saved area, after its file passed the check against SHA256SUMS.
+pub fn open_raw(store: &Store, name: &str) -> Result<impl Read + use<>> {
+    store.verify(name, &mut |_| Ok(()))?;
+    unpack(store, name)
+}
+
+/// Random reads of a saved area, after its file passed the check against SHA256SUMS in this run of the program;
+/// `done` gets the bytes read for that.
+pub fn open_seekable(store: &Store, name: &str, done: Done) -> Result<SeekableReader> {
+    store.verify_once(name, done)?;
     SeekableReader::open(File::open(store.path(name)?)?).with_context(|| {
         format!("{name}: made by an older installer, start again with a new, empty backup folder")
     })
-}
-
-pub fn raw_sha256(store: &Store, name: &str, done: &mut dyn FnMut(u64)) -> Result<String> {
-    unpacked_sha256(open_raw(store, name)?, done)
-}
-
-fn unpacked_sha256(mut raw: impl Read, done: &mut dyn FnMut(u64)) -> Result<String> {
-    let mut hash = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = raw.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-        done(n as u64);
-    }
-    Ok(format!("{:x}", hash.finalize()))
 }
 
 /// The first area read twice (misc aside) whose bytes on the device differ from the backup, None when all match.
@@ -174,7 +159,7 @@ pub async fn differs_from_device<D: Disk>(
         .filter(|a| a.twice && a.name != CHANGES_ON_RESTART && !skip.contains(&a.name.as_str()))
         .collect();
     let total: u64 = compared.iter().map(|a| a.sectors * SECTOR).sum();
-    let mut done_bytes = 0u64;
+    let mut meter = Meter::new(progress, cancel, total);
     for area in &compared {
         let want = backup
             .files
@@ -182,17 +167,7 @@ pub async fn differs_from_device<D: Disk>(
             .find(|(f, _)| *f == area.file())
             .map(|(_, sum)| sum.clone())
             .with_context(|| format!("the backup has no {}", area.file()))?;
-        let got = read_area(
-            disk,
-            area,
-            cancel,
-            &mut |n| {
-                done_bytes += n;
-                progress.bytes(done_bytes, total);
-            },
-            &mut |_| Ok(()),
-        )
-        .await?;
+        let got = read_area(disk, area, &mut meter, &mut |_| Ok(())).await?;
         if got != want {
             return Ok(Some(area.name.clone()));
         }
@@ -214,40 +189,33 @@ pub async fn backup<D: Disk>(
         .iter()
         .map(|a| a.sectors * SECTOR * if a.twice { 3 } else { 2 })
         .sum();
-    let mut done_bytes = 0u64;
+    let mut meter = Meter::new(progress, cancel, total);
     let mut out = Vec::new();
     for area in &areas {
         let name = area.file();
-        let mut done = |n: u64| {
-            done_bytes += n;
-            progress.bytes(done_bytes, total);
-        };
         let recorded = store.recorded(&name)?.is_some();
         let sum = if recorded {
-            done(area.sectors * SECTOR);
-            unpacked_sha256(open_raw(store, &name)?, &mut done)?
+            meter.add(area.sectors * SECTOR)?;
+            sha256_of(open_raw(store, &name)?, &mut |n| meter.add(n))?
         } else {
             store.discard_unfinished(&name)?;
             let mut packed = FrameWriter::new(ToFile(store.create_new(&name)?));
-            let sum =
-                read_area(disk, area, cancel, &mut done, &mut |b| packed.write_all(b)).await?;
+            let sum = read_area(disk, area, &mut meter, &mut |b| packed.write_all(b)).await?;
             let file = packed.finish()?;
             // Checked before its line goes into SHA256SUMS: a finished file always unpacks to what was read, front
             // to back and by its seek table.
             ensure!(
-                unpacked_sha256(
-                    zstd::Decoder::new(File::open(store.path(&name)?)?)?,
-                    &mut done
-                )? == sum
+                sha256_of(unpack(store, &name)?, &mut |n| meter.add(n))? == sum
                     && SeekableReader::open(File::open(store.path(&name)?)?)?.len()
                         == area.sectors * SECTOR,
                 "{name}: the saved file does not unpack to what was read"
             );
             file.0.finish()?;
+            store.found_good(&name);
             sum
         };
         if area.twice && !(recorded && area.name == CHANGES_ON_RESTART) {
-            let again = read_area(disk, area, cancel, &mut done, &mut |_| Ok(())).await?;
+            let again = read_area(disk, area, &mut meter, &mut |_| Ok(())).await?;
             if recorded {
                 ensure!(again == sum, "{}: {CHANGED}", area.name);
             }
@@ -257,7 +225,7 @@ pub async fn backup<D: Disk>(
                 area.name
             );
         } else if area.twice {
-            done(area.sectors * SECTOR);
+            meter.add(area.sectors * SECTOR)?;
         }
         out.push((name, sum));
     }
@@ -357,7 +325,7 @@ mod tests {
         let (_, sum) = files.iter().find(|(f, _)| f == "rootfs.img.zst").unwrap();
         assert_eq!(*sum, format!("{:x}", Sha256::digest(&rootfs)));
         for (name, _) in &files {
-            store.verify(name).unwrap();
+            store.verify(name, &mut |_| Ok(())).unwrap();
         }
         assert_eq!(
             p.0.get(),

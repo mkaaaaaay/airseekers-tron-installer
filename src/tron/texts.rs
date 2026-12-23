@@ -309,8 +309,13 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "tron.check_system",
-        "Der Installer prüft das gesicherte System der Tron. Das dauert etwa 10 Minuten, ohne Fortschrittsbalken.",
-        "The installer checks the saved system of the Tron. This takes about 10 minutes, without a progress bar.",
+        "Der Installer prüft das gesicherte System der Tron.",
+        "The installer checks the saved system of the Tron.",
+    ),
+    (
+        "tron.prepare",
+        "Der Installer baut das neue System für die Tron. Auf die Tron wird dabei noch nichts geschrieben.",
+        "The installer builds the new system for the Tron. Nothing is written to the Tron yet.",
     ),
     (
         "tron.check_backup",

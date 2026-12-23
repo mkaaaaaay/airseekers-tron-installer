@@ -10,6 +10,7 @@ use super::{back, checks, contents, fit, gpt, identity, image, pack, rootfs, tab
 use crate::disk::{Disk, SECTOR};
 use crate::mower::*;
 use crate::run::Goal;
+use crate::store::Done;
 use anyhow::{Context, Result, anyhow, ensure};
 use sha2::Digest;
 use std::fs::File;
@@ -261,7 +262,7 @@ async fn holds_saved<D: Disk>(
         .into_iter()
         .find(|a| a.name == name)
         .with_context(|| format!("no area {name}"))?;
-    let now = backup::read_area(disk, &area, cancel, &mut |_| {}, &mut |_| Ok(())).await?;
+    let now = backup::read_area(disk, &area, &mut Meter::silent(cancel), &mut |_| Ok(())).await?;
     Ok(now == saved_sha256(b, name)?)
 }
 
@@ -277,15 +278,15 @@ async fn back_if_changed<D: Disk>(
     if holds_saved(&mut disk, table, b, name, cancel).await? {
         return Ok(disk);
     }
-    let (plan, mut src) = back::plan(ctx.store, b, name, ctx.progress)?;
+    let (plan, mut src) = back::plan(ctx.store, b, name, cancel, ctx.progress)?;
     image::write_and_verify(disk, table, &mut src, &plan, cancel, ctx.progress).await
 }
 
 /// The vendor rootfs read straight from its backup file, frame by frame; the file passed the check against
-/// SHA256SUMS first.
-fn vendor_rootfs(ctx: &Ctx<'_>, b: &Backup) -> Result<ext4_view::Ext4> {
+/// SHA256SUMS first, `done` gets the bytes read for that.
+fn vendor_rootfs(ctx: &Ctx<'_>, b: &Backup, done: Done) -> Result<ext4_view::Ext4> {
     let name = file_name("rootfs");
-    let read = backup::open_seekable(ctx.store, &name)?;
+    let read = backup::open_seekable(ctx.store, &name, done)?;
     ensure!(
         read.len() == sectors(part(&b.table, "rootfs")?) * SECTOR,
         "the saved rootfs has the wrong size"
@@ -304,9 +305,9 @@ async fn holds<D: Disk>(disk: &mut D, b: &Backup, saved: &ext4_view::Ext4) -> Re
 /// GPT name of the vendor partition mounted as /userdata.
 const OEM: &str = "oem";
 
-fn saved_fs(ctx: &Ctx<'_>, area: &str) -> Result<ext4_view::Ext4> {
+fn saved_fs(ctx: &Ctx<'_>, area: &str, done: Done) -> Result<ext4_view::Ext4> {
     let name = file_name(area);
-    rootfs::load(backup::open_seekable(ctx.store, &name)?, &name)
+    rootfs::load(backup::open_seekable(ctx.store, &name, done)?, &name)
 }
 
 /// Where the MowBite OS bundle keeps the Tron platform file with the measured board firmware.
@@ -495,9 +496,14 @@ impl<P: Port> Mower for Tron<P> {
                 details: String::new(),
             }]);
         }
-        // Opening a saved area hashes its whole file first: each one once.
         ctx.progress.step("tron.check_system");
-        let vendor = vendor_rootfs(ctx, b);
+        // Opening them reads each file whole, unless this run saved it.
+        let sizes = ["rootfs", OEM].map(|area| ctx.store.size(&file_name(area)));
+        let mut meter = Meter::new(ctx.progress, ctx.cancel, sizes.iter().sum());
+        let vendor = vendor_rootfs(ctx, b, &mut |n| meter.add(n));
+        let oem = saved_fs(ctx, OEM, &mut |n| meter.add(n));
+        // A cancelled read is no finding.
+        ensure!(!ctx.cancel.is_set(), "cancelled");
         // A backup finished in an earlier run: the Tron may have started or been updated since.
         if !dev.compared {
             ctx.progress.step("tron.compare_device");
@@ -532,12 +538,7 @@ impl<P: Port> Mower for Tron<P> {
         let boot = saved(ctx.store, "boot")?;
         let version = vendor.as_ref().ok().and_then(identity::vendor_version);
         let mut c = checks::check(&start, &boot, vendor, &known);
-        checks::check_firmware(
-            &mut c,
-            saved_fs(ctx, OEM),
-            version.as_deref(),
-            &firmware(inputs)?,
-        );
+        checks::check_firmware(&mut c, oem, version.as_deref(), &firmware(inputs)?);
         let mut findings = c.findings;
         if let Some(package) = &inputs.kernel {
             let k = Kernel::read(package)?;
@@ -569,7 +570,10 @@ impl<P: Port> Mower for Tron<P> {
         } else {
             None
         };
-        let vendor = vendor_rootfs(ctx, b)?;
+        ctx.progress.step("tron.prepare");
+        let rootfs = part(&b.table, "rootfs")?;
+        let mut meter = Meter::new(ctx.progress, ctx.cancel, 2 * sectors(rootfs) * SECTOR);
+        let vendor = vendor_rootfs(ctx, b, &mut |_| Ok(()))?;
         let mtime = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
@@ -582,8 +586,7 @@ impl<P: Port> Mower for Tron<P> {
             std::fs::remove_file(&out)?;
         }
         let removes_out = Removes(Some(out.clone()));
-        let sha256 = image::fill_base(base, &filled, &out)?;
-        let rootfs = part(&b.table, "rootfs")?;
+        let sha256 = image::fill_base(base, &filled, &out, &mut |n| meter.add(n))?;
         let mut plan = WritePlan {
             partition: rootfs.name.clone(),
             first_sector: rootfs.first_sector,
@@ -651,7 +654,10 @@ impl<P: Port> Mower for Tron<P> {
                 .context(NothingWritten)?
             {
                 // Opening it checks the saved file before anything is written.
-                back.push(back::plan(ctx.store, b, name, ctx.progress).context(NothingWritten)?);
+                back.push(
+                    back::plan(ctx.store, b, name, ctx.cancel, ctx.progress)
+                        .context(NothingWritten)?,
+                );
             }
         }
         let mut more_src = Vec::new();
@@ -720,7 +726,7 @@ impl<P: Port> Mower for Tron<P> {
             .await
             .context(NothingWritten)?;
         let (plan, mut src) =
-            back::plan(ctx.store, b, "rootfs", ctx.progress).context(NothingWritten)?;
+            back::plan(ctx.store, b, "rootfs", ctx.cancel, ctx.progress).context(NothingWritten)?;
         ctx.progress.step("tron.write_back");
         let mut seq = Sequence::new(ctx.cancel);
         let r = image::write_and_verify(
@@ -815,7 +821,7 @@ impl<P: Port> Mower for Tron<P> {
             let r = write_bytes(dev.disk, &table, "boot", &data, seq.cancel(), ctx.progress).await;
             seq.area(r)?
         };
-        let (plan, mut src) = back::plan(ctx.store, b, "boot", ctx.progress)?;
+        let (plan, mut src) = back::plan(ctx.store, b, "boot", seq.cancel(), ctx.progress)?;
         let plan = WritePlan {
             partition: "recovery".into(),
             first_sector: rec.first_sector,
@@ -1012,6 +1018,77 @@ mod tests {
         let diff = now.iter().zip(&before).position(|(a, b)| a != b);
         assert!(now == before, "back differs at {diff:?}");
         assert_eq!(next, Next::Done);
+    }
+
+    #[tokio::test]
+    async fn a_run_with_a_kept_backup_shows_how_far_each_long_step_is() {
+        let mut w = world();
+        let path = small_tron(&mut w);
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Check).unwrap();
+        assert!(matches!(
+            w.until_asked(&mut d).await.unwrap(),
+            Next::Checked(_)
+        ));
+        let files: u64 = ["rootfs", OEM]
+            .map(|a| w.store.size(&file_name(a)))
+            .iter()
+            .sum();
+        // Saved in this run, so there is nothing to read again.
+        assert_eq!(w.bars.last("tron.check_system"), None);
+
+        w.store = crate::store::Store::open(&w.root()).unwrap();
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+        assert_eq!(w.bars.last("tron.check_system"), Some((files, files)));
+        let image = FS * SECTOR;
+        for step in ["tron.prepare", "tron.read_back"] {
+            assert_eq!(w.bars.last(step), Some((2 * image, 2 * image)), "{step}");
+        }
+        for step in ["tron.compare_device", "tron.write"] {
+            assert!(w.bars.last(step).is_some_and(|(n, _)| n > 0), "{step}");
+        }
+
+        tron.port.started.set(false);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Back).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Done);
+        let all = w.store.size(&file_name("rootfs")) + image;
+        assert_eq!(w.bars.last("tron.check_backup"), Some((all, all)));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_ends_the_check_and_the_image_of_a_new_system() {
+        let mut w = world();
+        let path = small_tron(&mut w);
+        let tron = file_tron(&path);
+        let b = agreed(&mut w, &tron).await;
+        w.store = crate::store::Store::open(&w.root()).unwrap();
+        let found = tron.detect().await.unwrap().unwrap();
+        let (mut dev, _) = tron.open(&found, &mut ctx(&mut w)).await.unwrap();
+        let cancel = Cancel::default();
+        let mut c = Ctx {
+            progress: &CancelIn(&cancel, &["tron.check_system"], Default::default()),
+            cancel: &cancel,
+            ..ctx(&mut w)
+        };
+        let error = tron.check(&mut dev, &b, &Inputs::none(), &mut c).await;
+        assert_eq!(error.unwrap_err().to_string(), "cancelled");
+
+        let cancel = Cancel::default();
+        let mut c = Ctx {
+            store: &mut w.store,
+            work: &w.work,
+            tables: &w.tables,
+            progress: &CancelIn(&cancel, &["tron.prepare"], Default::default()),
+            cancel: &cancel,
+            log: &Quiet,
+            written: Written::Nothing,
+            taken: &[],
+        };
+        let error = tron.prepare(&b, &w.base, &w.inputs, &mut c).await;
+        assert_eq!(error.unwrap_err().to_string(), "cancelled");
+        // It would hold the Wi-Fi key.
+        assert!(!w.work.path.join("mowbite-rootfs.img").exists());
     }
 
     // The Tron holds half of each system: written again it is ours as a whole, or the vendor's as a whole.
@@ -1338,20 +1415,21 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap()[boot.clone()], before[boot]);
     }
 
-    /// Sets the cancel once a block of the system went out, as an owner who presses cancel while it is written.
-    struct CancelAfterBlock<'a>(&'a Cancel, std::cell::Cell<bool>);
-    impl Progress for CancelAfterBlock<'_> {
+    /// Sets the cancel once the first block of one of the steps is done, as an owner who presses cancel in it.
+    struct CancelIn<'a>(&'a Cancel, &'static [&'static str], std::cell::Cell<bool>);
+    impl Progress for CancelIn<'_> {
         fn step(&self, step: &'static str) {
-            if matches!(step, "tron.write" | "tron.write_back") {
-                self.1.set(true);
+            if self.1.contains(&step) {
+                self.2.set(true);
             }
         }
         fn bytes(&self, _: u64, _: u64) {
-            if self.1.get() {
+            if self.2.get() {
                 self.0.set();
             }
         }
     }
+    const WRITES: &[&str] = &["tron.write", "tron.write_back"];
 
     /// A FIT with a MowBite kernel, of several sectors and no larger than boot.
     fn mowbite_itb() -> Vec<u8> {
@@ -1400,7 +1478,7 @@ mod tests {
             store: &mut w.store,
             work: &w.work,
             tables: &w.tables,
-            progress: &CancelAfterBlock(&cancel, Default::default()),
+            progress: &CancelIn(&cancel, WRITES, Default::default()),
             cancel: &cancel,
             log: &Quiet,
             written: Written::Nothing,
@@ -1448,7 +1526,7 @@ mod tests {
             store: &mut w.store,
             work: &w.work,
             tables: &w.tables,
-            progress: &CancelAfterBlock(&cancel, Default::default()),
+            progress: &CancelIn(&cancel, WRITES, Default::default()),
             cancel: &cancel,
             log: &Quiet,
             written: Written::System,
