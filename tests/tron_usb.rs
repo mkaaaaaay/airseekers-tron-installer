@@ -5,7 +5,7 @@
 //! cargo test --release --test tron_usb -- --ignored --nocapture
 
 use mowbite_installer::mower::{
-    Bundle, Cancel, Ctx, Inputs, Log, Mower, Progress, Tables, WorkDir,
+    Bundle, Cancel, Ctx, Inputs, Log, Mower, Progress, Tables, WorkDir, Written,
 };
 use mowbite_installer::store::Store;
 use mowbite_installer::tron::module::Tron;
@@ -83,7 +83,7 @@ async fn a_tron_on_usb_backs_up_and_is_checked() {
         progress: &print,
         cancel: &cancel,
         log: &print,
-        system_written: false,
+        written: Written::Nothing,
         taken: &[],
     };
     let found = tron.port.find().await.unwrap().unwrap();

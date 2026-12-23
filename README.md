@@ -199,6 +199,9 @@ It writes the system partition from your backup, after checking that the backup 
 the Tron as for the installation. Writing the vendor system back has been tested on Linux. Should it fail on Windows,
 write it back from a Linux PC.
 
+To install MowBite OS again later, choose a new, empty backup folder: once the vendor system has started, this backup
+no longer matches the mower.
+
 ## The MowBite project
 
 - [MowBite](https://github.com/mkaaaaaay/mowbite): the app on the mower, with live dashboard, map editor, recording

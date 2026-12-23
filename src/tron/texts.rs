@@ -72,9 +72,9 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.kernel_not_tried",
         "Der Kern dieses Installers ist nicht der, der auf der Tron zur Probe gestartet ist (etwa ein neuerer \
-         Installer). Mit diesem Sicherungsordner „Zurück“ wählen und danach neu installieren.",
+         Installer). Mit diesem Sicherungsordner „Zurück“ wählen und danach mit einem neuen, leeren installieren.",
         "The kernel of this installer is not the one the Tron started on trial (a newer installer, say). Choose \
-         \"Back\" with this backup folder, then install again.",
+         \"Back\" with this backup folder, then install with a new, empty one.",
     ),
     (
         "tron.no_vendor_system",

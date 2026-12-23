@@ -293,6 +293,14 @@ fn vendor_rootfs(ctx: &Ctx<'_>, b: &Backup) -> Result<ext4_view::Ext4> {
     rootfs::load(read, &name)
 }
 
+/// Whether rootfs on the device is the file system `saved` was read from, changed since or not: its id tells.
+async fn holds<D: Disk>(disk: &mut D, b: &Backup, saved: &ext4_view::Ext4) -> Result<bool> {
+    let mut start = [0u8; 4 * SECTOR as usize];
+    disk.read(part(&b.table, "rootfs")?.first_sector, &mut start)
+        .await?;
+    Ok(start[0x468..0x478] == *saved.uuid().as_bytes())
+}
+
 /// GPT name of the vendor partition mounted as /userdata.
 const OEM: &str = "oem";
 
@@ -487,11 +495,23 @@ impl<P: Port> Mower for Tron<P> {
                 details: String::new(),
             }]);
         }
+        // Opening a saved area hashes its whole file first: each one once.
+        ctx.progress.step("tron.check_system");
+        let vendor = vendor_rootfs(ctx, b);
         // A backup finished in an earlier run: the Tron may have started or been updated since.
         if !dev.compared {
             ctx.progress.step("tron.compare_device");
-            // A system this folder wrote differs from the backup on purpose; the boot areas still have to match.
-            let skip: &[&str] = if ctx.system_written {
+            // A system this folder wrote differs from the backup on purpose; the boot areas still have to match. A way
+            // back from elsewhere, as from a copy of the folder, shows on the Tron only.
+            let ours = match ctx.written {
+                Written::Nothing | Written::Backup => false,
+                Written::Half => true,
+                Written::System => match &vendor {
+                    Ok(saved) => !holds(&mut dev.disk, b, saved).await?,
+                    Err(_) => true,
+                },
+            };
+            let skip: &[&str] = if ours {
                 &["rootfs", "boot", "recovery"]
             } else {
                 &[]
@@ -510,9 +530,6 @@ impl<P: Port> Mower for Tron<P> {
         let known = tables::parse(&ctx.tables.raw)?;
         let start = saved(ctx.store, "flash-start")?;
         let boot = saved(ctx.store, "boot")?;
-        // Opening a saved area hashes its whole file first: each one once.
-        ctx.progress.step("tron.check_system");
-        let vendor = vendor_rootfs(ctx, b);
         let version = vendor.as_ref().ok().and_then(identity::vendor_version);
         let mut c = checks::check(&start, &boot, vendor, &known);
         checks::check_firmware(
@@ -687,9 +704,10 @@ impl<P: Port> Mower for Tron<P> {
     async fn back(&self, mut dev: Self::Device, b: &Backup, ctx: &mut Ctx<'_>) -> Result<()> {
         ctx.progress.step("tron.check_backup");
         let table = read_table(&mut dev.disk).await.context(NothingWritten)?;
-        // A folder that wrote here may have written the kernel areas too; without its run (.run.json lost) an
-        // install of ours in one of them leaves both out, as a write may have stopped inside the other.
-        let ours = ctx.system_written
+        // A folder that wrote here may have written the kernel areas too, or the vendor system it put back updated
+        // them since; without its run (.run.json lost) an install of ours in one of them leaves both out, as a
+        // write may have stopped inside the other.
+        let ours = ctx.written != Written::Nothing
             || kernel_area_of_ours(&mut dev.disk, &table, b)
                 .await
                 .context(NothingWritten)?;
@@ -941,7 +959,6 @@ mod tests {
         }
     }
 
-    /// Byte range of rootfs in the small flash.
     /// Where the partition lies in the flash file.
     fn range(partition: &str) -> std::ops::Range<usize> {
         let boot = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
@@ -995,6 +1012,59 @@ mod tests {
         let diff = now.iter().zip(&before).position(|(a, b)| a != b);
         assert!(now == before, "back differs at {diff:?}");
         assert_eq!(next, Next::Done);
+    }
+
+    // After the way back the vendor system runs again and may be updated: an install from the old backup would lose
+    // the newer one.
+    #[tokio::test]
+    async fn a_vendor_system_changed_after_the_way_back_is_not_overwritten() {
+        // A whole run; the first start goes well.
+        async fn go(w: &mut World, path: &Path, goal: Goal) -> Next {
+            let tron = file_tron(path);
+            let mut d = Driver::open(&tron, &w.root(), goal).unwrap();
+            let next = w.after_yes(&mut d).await.unwrap();
+            if next == Next::Network {
+                d.started().unwrap();
+            }
+            next
+        }
+        let mut w = world();
+        let path = small_tron(&mut w);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(go(&mut w, &path, Goal::Install).await, Next::Network);
+        assert_eq!(go(&mut w, &path, Goal::Back).await, Next::Done);
+        let changed = |partition: &str| {
+            Next::Stopped(vec![Finding::Stop {
+                code: "tron.device_changed".into(),
+                details: partition.into(),
+            }])
+        };
+        for partition in ["boot", "rootfs"] {
+            flip_last_byte(&path, partition);
+            let now = std::fs::read(&path).unwrap();
+            let next = go(&mut w, &path, Goal::Install).await;
+            assert_eq!(next, changed(partition));
+            assert!(std::fs::read(&path).unwrap() == now, "{partition} written");
+            // Whoever wants the saved system instead still gets it, also over a newer boot.
+            assert_eq!(go(&mut w, &path, Goal::Back).await, Next::Done);
+            assert!(std::fs::read(&path).unwrap() == before, "{partition} kept");
+        }
+        // Unchanged, the install goes on from the old backup.
+        assert_eq!(go(&mut w, &path, Goal::Install).await, Next::Network);
+
+        // Put back from a copy of the folder and updated since: this folder last wrote the own system.
+        std::fs::write(&path, &before).unwrap();
+        flip_last_byte(&path, "rootfs");
+        let next = go(&mut w, &path, Goal::Install).await;
+        assert_eq!(next, changed("rootfs"));
+
+        // The same areas after a write that was cut off are parts of two systems: written again.
+        let tron = file_tron(&path);
+        let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+        d.run.writing = true;
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
+        d.choose(false).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
     }
 
     /// A kernel package for the small flash at path: approved for its saved uboot and the device tree of its boot
@@ -1090,7 +1160,7 @@ mod tests {
             progress: &Quiet,
             cancel: &w.cancel,
             log: &Quiet,
-            system_written: true,
+            written: Written::System,
             taken: &[],
         };
         tron.write_kernel(dev, &b, &w.inputs, &mut c).await.unwrap();
@@ -1292,7 +1362,7 @@ mod tests {
             progress: &CancelAfterBlock(&cancel, Default::default()),
             cancel: &cancel,
             log: &Quiet,
-            system_written: false,
+            written: Written::Nothing,
             taken: &taken,
         };
         let plan = tron.prepare(&b, &w.base, &w.inputs, &mut c).await.unwrap();
@@ -1340,7 +1410,7 @@ mod tests {
             progress: &CancelAfterBlock(&cancel, Default::default()),
             cancel: &cancel,
             log: &Quiet,
-            system_written: true,
+            written: Written::System,
             taken: &[],
         };
         tron.back(dev, &b, &mut c).await.unwrap();
@@ -1373,7 +1443,7 @@ mod tests {
                 progress: &Quiet,
                 cancel: &w.cancel,
                 log: &Quiet,
-                system_written: true,
+                written: Written::System,
                 taken: &[],
             };
             tron.write_kernel(dev, &b, &w.inputs, &mut c).await
@@ -1501,7 +1571,7 @@ mod tests {
             progress: &Quiet,
             cancel: &w.cancel,
             log: &Quiet,
-            system_written: false,
+            written: Written::Nothing,
             taken: &[],
         }
     }

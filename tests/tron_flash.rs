@@ -4,7 +4,7 @@
 //! cargo test --release --test tron_flash -- --ignored --nocapture
 
 use mowbite_installer::mower::{
-    Bundle, Cancel, Ctx, Finding, Inputs, Log, Mower, Progress, Tables, WorkDir,
+    Bundle, Cancel, Ctx, Finding, Inputs, Log, Mower, Progress, Tables, WorkDir, Written,
 };
 use mowbite_installer::store::Store;
 use mowbite_installer::tron::module::Tron;
@@ -84,7 +84,7 @@ async fn a_saved_tron_flash_backs_up_and_passes() {
         progress: &print,
         cancel: &cancel,
         log: &print,
-        system_written: false,
+        written: Written::Nothing,
         taken: &[],
     };
     let found = tron.port.find().await.unwrap().unwrap();

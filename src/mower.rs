@@ -48,6 +48,18 @@ pub struct Tables {
     pub raw: Vec<u8>,
 }
 
+/// What a backup folder last wrote on a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    Nothing,
+    /// A write was cut off: the device holds parts of two systems.
+    Half,
+    /// MowBite OS.
+    System,
+    /// Its backup: the vendor system runs again and may change or be updated.
+    Backup,
+}
+
 pub struct Ctx<'a> {
     pub store: &'a mut Store,
     pub work: &'a WorkDir,
@@ -55,8 +67,8 @@ pub struct Ctx<'a> {
     pub progress: &'a dyn Progress,
     pub cancel: &'a Cancel,
     pub log: &'a dyn Log,
-    /// This backup folder wrote the system partition of the device: it differs from the backup on purpose.
-    pub system_written: bool,
+    /// What this backup folder last wrote on the device.
+    pub written: Written,
     /// Codes of the offers the owner took.
     pub taken: &'a [String],
 }

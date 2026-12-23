@@ -8,7 +8,7 @@
 
 use crate::mower::{
     Backup, BaseImage, Ctx, Finding, Identity, Inputs, Mower, NothingWritten, StartSeen, WritePlan,
-    WrittenNotRestarted,
+    Written, WrittenNotRestarted,
 };
 use crate::store::Store;
 use anyhow::{Context, Result, bail, ensure};
@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = ".run.json";
 /// The backup described, in the store.
 pub const BACKUP_FILE: &str = "backup.json";
-/// 2: wrote and left_usb; 3: taken, kernel_writing and kernel_kept. An older file reads with them empty.
-const VERSION: u32 = 3;
+/// 2: wrote and left_usb; 3: taken, kernel_writing and kernel_kept; 4: went_back. An older file reads with them
+/// empty, went_back as far as its goal tells.
+const VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Goal {
@@ -65,6 +66,9 @@ pub struct Run {
     /// This folder wrote the device once (install or back).
     #[serde(default)]
     pub wrote: bool,
+    /// Its last finished write put the backup back: the vendor system runs again and may change or be updated.
+    #[serde(default)]
+    pub went_back: bool,
     /// After the restart the mower was gone from USB once; only coming back after that is a failed start.
     #[serde(default)]
     pub left_usb: bool,
@@ -93,6 +97,16 @@ impl Run {
         self.writing || self.kernel_writing
     }
 
+    /// What this folder last wrote on the device.
+    pub fn last_written(&self) -> Written {
+        match (self.writing, self.wrote, self.went_back) {
+            (true, ..) => Written::Half,
+            (false, false, _) => Written::Nothing,
+            (false, true, false) => Written::System,
+            (false, true, true) => Written::Backup,
+        }
+    }
+
     pub fn new(mower: &str, goal: Goal) -> Self {
         Run {
             version: VERSION,
@@ -105,6 +119,7 @@ impl Run {
             plan: None,
             writing: false,
             wrote: false,
+            went_back: false,
             left_usb: false,
             taken: Vec::new(),
             kernel_writing: false,
@@ -130,6 +145,9 @@ impl Run {
                 path.display(),
                 run.version
             );
+        }
+        if run.version < 4 {
+            run.went_back = run.goal == Goal::Back && run.step == Step::Done;
         }
         run.version = VERSION;
         Ok(Some(run))
@@ -479,6 +497,7 @@ impl<'m, M: Mower> Driver<'m, M> {
         self.run.writing = false;
         self.run.kernel_writing = false;
         self.run.wrote = true;
+        self.run.went_back = self.run.goal == Goal::Back;
         self.run.left_usb = false;
         self.run.plan = None;
         self.to(after)
@@ -746,6 +765,30 @@ mod tests {
         assert_eq!(fake.ran("write"), 1);
     }
 
+    // The install after a way back was cut off: what is on the device is half ours, so it is not compared.
+    #[tokio::test]
+    async fn a_write_cut_off_after_the_way_back_is_written_again() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        for goal in [Goal::Install, Goal::Back] {
+            let mut d = Driver::open(&fake, &w.root(), goal).unwrap();
+            w.after_yes(&mut d).await.unwrap();
+        }
+        *fake.fail_write.borrow_mut() = true;
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert!(w.after_yes(&mut d).await.is_err());
+        *fake.fail_write.borrow_mut() = false;
+        drop(d);
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
+        d.choose(false).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+        assert_eq!(
+            *fake.told_written.borrow(),
+            [Written::Nothing, Written::Backup, Written::Half]
+        );
+    }
+
     // Nothing written in a second attempt leaves the first one half written.
     #[tokio::test]
     async fn nothing_written_again_keeps_a_half_written_device() {
@@ -914,6 +957,38 @@ mod tests {
         let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
         assert_eq!((fake.ran("backup"), fake.ran("write")), (1, 2));
+        // The vendor system ran in between: its areas are compared again, those of an own system are not.
+        d.started().unwrap();
+        drop(d);
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+        assert_eq!(
+            *fake.told_written.borrow(),
+            [Written::Nothing, Written::Backup, Written::System]
+        );
+    }
+
+    // An installer before version 4 left only the finished goal behind.
+    #[test]
+    fn a_finished_way_back_of_an_older_installer_leaves_the_vendor_system() {
+        let dir = tempfile::tempdir().unwrap();
+        for (goal, step, written) in [
+            (Goal::Back, Step::Done, Written::Backup),
+            (Goal::Back, Step::Check, Written::System),
+            (Goal::Install, Step::Done, Written::System),
+        ] {
+            let mut run = serde_json::to_value(Run {
+                version: 3,
+                step,
+                wrote: true,
+                ..Run::new("fake", goal)
+            })
+            .unwrap();
+            run.as_object_mut().unwrap().remove("went_back");
+            std::fs::write(Run::path(dir.path()), run.to_string()).unwrap();
+            let run = Run::load(dir.path()).unwrap().unwrap();
+            assert_eq!(run.last_written(), written, "{goal:?} {step:?}");
+        }
     }
 
     #[tokio::test]

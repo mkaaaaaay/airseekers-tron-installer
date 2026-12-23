@@ -3,7 +3,7 @@
 
 use crate::awake::Awake;
 use crate::mower::{
-    BaseImage, Cancel, Ctx, Finding, Inputs, Log, Mower, Progress, Tables, Wifi, WorkDir,
+    BaseImage, Cancel, Ctx, Finding, Inputs, Log, Mower, Progress, Tables, Wifi, WorkDir, Written,
 };
 use crate::run::{Driver, Goal, Next, Step};
 use crate::secret::Secret;
@@ -669,6 +669,13 @@ const FRAME: &[(&str, &str, &str)] = &[
         "Done: the original system is back on the mower.",
     ),
     (
+        "frame.back_next",
+        "Für eine spätere Installation von MowBite OS einen neuen, leeren Sicherungsordner wählen: sobald das \
+         Original-System gestartet ist, passt diese Sicherung nicht mehr.",
+        "To install MowBite OS again later, choose a new, empty backup folder: once the original system has started, \
+         this backup no longer matches.",
+    ),
+    (
         "frame.not_complete",
         "Das System auf dem Mäher ist nicht vollständig oder startete nicht.",
         "The system on the mower is not complete or did not start.",
@@ -1038,8 +1045,7 @@ pub async fn run<M: Mower, F: FirstStart>(
     let texts = mower.texts();
     let mut driver = Driver::open(mower, &root, goal)?;
     if goal == Goal::Back
-        && !driver.run.wrote
-        && !driver.run.writing
+        && driver.run.last_written() == Written::Nothing
         && !owner.agree(&Ask {
             findings: vec![],
             text: word("frame.back_unwritten").to_owned(),
@@ -1095,7 +1101,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                 progress,
                 cancel,
                 log: &log,
-                system_written: driver.run.wrote || driver.run.writing,
+                written: driver.run.last_written(),
                 taken: &taken,
             };
             owner.at(driver.run.step);
@@ -1501,6 +1507,9 @@ pub async fn run<M: Mower, F: FirstStart>(
                     more.push(word("frame.kernel_kept").to_owned());
                 }
                 more.extend(later(texts, mower.after(goal)));
+                if goal == Goal::Back {
+                    more.push(word("frame.back_next").to_owned());
+                }
                 owner.end(true, &text, &more);
                 return Ok(true);
             }
@@ -2332,6 +2341,11 @@ mod tests {
         assert!(back.unwrap());
         assert_eq!(fake.ran("back"), 1);
         assert_eq!(*owner.offers.borrow(), [Offer::Back]);
+        // The next install needs a backup of the vendor system as it is by then.
+        assert_eq!(
+            owner.ended.borrow().last().unwrap(),
+            word("frame.back_next")
+        );
     }
 
     #[tokio::test(start_paused = true)]

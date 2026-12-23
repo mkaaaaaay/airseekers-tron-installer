@@ -36,6 +36,8 @@ pub struct Fake {
     pub image: RefCell<PathBuf>,
     /// The error the next write of the kernel ends with.
     pub kernel_error: RefCell<Option<anyhow::Error>>,
+    /// What each check was told the folder wrote last.
+    pub told_written: RefCell<Vec<Written>>,
 }
 
 impl Fake {
@@ -105,9 +107,10 @@ impl Mower for Fake {
         _: &mut (),
         _: &Backup,
         _: &Inputs,
-        _: &mut Ctx<'_>,
+        ctx: &mut Ctx<'_>,
     ) -> Result<Vec<Finding>> {
         self.calls.borrow_mut().push("check");
+        self.told_written.borrow_mut().push(ctx.written);
         Ok(self.findings.borrow().clone())
     }
     async fn prepare(
@@ -228,7 +231,7 @@ impl World {
             progress: &Quiet,
             cancel: &self.cancel,
             log: &Quiet,
-            system_written: driver.run.wrote || driver.run.writing,
+            written: driver.run.last_written(),
             taken: &taken,
         };
         driver.step(&mut ctx, &self.base, &self.inputs).await
