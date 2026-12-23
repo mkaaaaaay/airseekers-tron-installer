@@ -870,6 +870,12 @@ const FRAME: &[(&str, &str, &str)] = &[
     ("frame.stop", "Stopp", "Stop"),
     ("frame.warn", "Achtung", "Warning"),
     ("frame.note", "Hinweis", "Note"),
+    ("frame.fine", "In Ordnung", "Fine"),
+    (
+        "frame.looking",
+        "Der Installer sucht Mäher mit MowBite OS in deinem Netz.",
+        "The installer looks for mowers with MowBite OS on your network.",
+    ),
     ("frame.offer", "Angebot", "Offer"),
     ("frame.answer_take", "Ja, mitnehmen", "Yes, take it"),
     ("frame.answer_leave", "Nein, weglassen", "No, leave it out"),
@@ -989,7 +995,6 @@ pub fn word(code: &str) -> &str {
     text_of(FRAME, code)
 }
 
-/// The text of a code, or the code when the module has none.
 /// What is wrong with a kernel report that did not pass, for the owner: on trial the vendor kernel stays, once
 /// `written` the new kernel is the one the mower starts.
 fn kernel_problem(seen: &crate::net::KernelSeen, release: Option<&str>, written: bool) -> String {
@@ -1017,6 +1022,7 @@ fn kernel_problem(seen: &crate::net::KernelSeen, release: Option<&str>, written:
     }
 }
 
+/// The text of a code, or the code when the module has none.
 pub fn text_of<'a>(texts: &[(&str, &'a str, &'a str)], code: &'a str) -> &'a str {
     texts
         .iter()

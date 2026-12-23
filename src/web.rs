@@ -176,6 +176,11 @@ pub struct View {
     pub newer: Option<Note>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_error: Option<Note>,
+    /// The installer looks for mowers on the network, and what it found.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub looking: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<crate::status::Status>,
     pub steps: Vec<StepState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<Text>,

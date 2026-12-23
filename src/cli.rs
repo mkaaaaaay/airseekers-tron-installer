@@ -20,8 +20,10 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "usage: mowbite-installer install|check|repair|back <backup folder> [<release folder>] [--work <folder>]\n\
+     or: mowbite-installer status [<backup folder>|<name or address>]\n\
      check saves the mower and checks it, it writes nothing. repair writes MowBite OS again from the backup folder it \
-     was installed with. Without a release folder the installer downloads the newest release into the backup folder.";
+     was installed with. Without a release folder the installer downloads the newest release into the backup folder. \
+     status looks for mowers with MowBite OS on your network and tells how they are, it changes nothing.";
 /// The release folder inside the backup folder when the installer downloads it.
 pub const DOWNLOADED: &str = "release";
 
@@ -281,6 +283,12 @@ pub struct Setup {
     pub key: Secret<String>,
     /// The mower proves its answers on the network with it.
     pub install_id: Secret<String>,
+}
+
+/// The name of the mower a backup folder belongs to, once it has a sheet.
+pub fn name_in(store: &Path) -> Option<String> {
+    let named = store.join(SHEET).is_file().then(|| setup(store).ok())?;
+    named.map(|setup| setup.name)
 }
 
 /// The mower's name, the key of its setup Wi-Fi and its install id: made once per backup folder, then read from the

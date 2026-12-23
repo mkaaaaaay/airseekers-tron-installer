@@ -19,10 +19,15 @@ const T = {
   goal_back: ["Original-System zurückschreiben", "Write the original system back"],
   goal_back_text: ["Schreibt die Sicherung aus dem Ordner zurück auf die Tron.",
     "Writes the backup in the folder back to the Tron."],
+  goal_status: ["Mäher im Netz prüfen", "Check the mower on the network"],
+  goal_status_text: ["Sucht deinen Mäher im Heimnetz und zeigt, ob MowBite OS läuft und was zu tun ist. Ohne Kabel, ändert nichts.",
+    "Looks for your mower on the home network and shows whether MowBite OS runs and what is left to do. No cable, changes nothing."],
   go_install: ["Sichern und installieren", "Back up and install"],
   go_check: ["Sichern und prüfen", "Back up and check"],
   go_repair: ["Prüfen und neu schreiben", "Check and write again"],
   go_back: ["Sicherung zurückschreiben", "Write the backup back"],
+  go_status: ["Nachsehen", "Look"],
+  looking: ["Sucht im Netz…", "Looking on the network…"],
   go_choose: ["Erst ein Ziel wählen", "Choose a goal first"],
   newer_link: ["Zum neuen Installer", "Get the new installer"],
   store: ["Sicherungsordner", "Backup folder"],
@@ -41,6 +46,9 @@ const T = {
   wifi_other: ["Dieser PC ist gerade im WLAN „{now}“. Gehört „{name}“ zu einem anderen Netz, findet der Installer die Tron dort nicht.",
     "This PC is on the Wi-Fi \"{now}\" right now. If \"{name}\" belongs to another network, the installer does not find the Tron there."],
   wifi_hidden: ["Verstecktes WLAN (sendet seinen Namen nicht aus)", "Hidden Wi-Fi (does not send its name)"],
+  status_at: ["Name oder Adresse des Mähers", "Name or address of the mower"],
+  status_at_hint: ["Nur nötig, wenn er sonst nicht gefunden wird. Dein Router zeigt die Adresse.",
+    "Only needed when it is not found otherwise. Your router shows the address."],
   keep_awake: ["Diesen PC bis zum Ende an lassen und nicht zuklappen.", "Keep this PC on and its lid open until the end."],
   cancel: ["Abbrechen", "Cancel"],
   cancel_hint: ["Die Sicherung bleibt, beim nächsten Start geht es mit ihr weiter.", "The backup stays, the next start goes on from it."],
@@ -97,10 +105,14 @@ const CROSS = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>';
 const BANG = '<svg viewBox="0 0 24 24"><path d="M12 6v8M12 18v.5"/></svg>';
 const DASH = '<svg viewBox="0 0 24 24"><path d="M7 12h10"/></svg>';
 const MARKS = { ok: CHECK, failed: CROSS, warn: BANG, declined: DASH };
+// What a line about a mower on the network looks like, by its tone.
+const TONES = { bad: "failed", warn: "warn", good: "ok", note: "declined" };
 
-const GOALS = ["install", "check", "repair", "back"];
+const GOALS = ["install", "check", "repair", "back", "status"];
 // The goals that write MowBite OS and so ask for the Wi-Fi.
 const INSTALLS = ["install", "repair"];
+// The goals that fill the backup folder or the work files in it.
+const FILLS = ["install", "check", "repair"];
 
 let state = null;
 let goal = null;
@@ -169,7 +181,7 @@ function renderStart(s) {
     $("store").value = s.picked.path;
   }
   askSpace();
-  const showSpace = space && goal !== "back";
+  const showSpace = space && FILLS.includes(goal);
   $("store_space").hidden = !showSpace;
   if (showSpace) {
     $("store_space").textContent = t("store_space", { free: Math.floor(space.free / 1e9), need: Math.round(space.need / 1e9) });
@@ -179,16 +191,40 @@ function renderStart(s) {
   $("store_picking").hidden = !s.picking;
   $("store_hint").textContent = t("store_hint");
   $("wifi_form").hidden = !INSTALLS.includes(goal);
+  $("store_form").hidden = goal === "status";
+  $("status_form").hidden = goal !== "status";
   $("start_error").hidden = !s.start_error;
   $("start_error").replaceChildren(...withCode(pick(s.start_error?.text), s.start_error?.code));
-  $("go").textContent = goal ? t("go_" + goal) : t("go_choose");
+  $("go").textContent = s.looking ? t("looking") : goal ? t("go_" + goal) : t("go_choose");
   $("go").className = goal ? "button primary" : "button";
-  $("go").disabled = !goal || sending;
+  $("go").disabled = !goal || sending || !!s.looking;
+}
+
+// Built again only when it changed, not on every poll.
+let foundShown = "";
+function renderFound(s) {
+  const found = s.view === "start" && goal === "status" ? s.status : null;
+  const shown = JSON.stringify([LANG, found]);
+  if (shown === foundShown) return;
+  foundShown = shown;
+  const card = (children) => el("section", { class: "card" }, children);
+  const [lead, ...hints] = found?.hints || [];
+  $("found").replaceChildren(...(found?.mowers || []).map((mower) => card([
+    el("div", {}, [el("h2", { text: mower.name }), mower.name !== mower.address && el("div", { class: "secondary", text: mower.address })]),
+    el("ul", { class: "steps" }, mower.lines.map((line) => el("li", { "data-state": TONES[line.tone] }, [
+      el("span", { class: "mark", html: MARKS[TONES[line.tone]] }),
+      el("div", {}, [
+        el("div", { class: line.next ? "title" : "", text: pick(line.text) }),
+        line.details && el("div", { class: "secondary", text: line.details }),
+        line.next && el("div", { text: pick(line.next) })])]))),
+    mower.link && el("a", { class: "button primary", href: mower.link, target: "_blank", rel: "noopener", text: t("open_app") })])),
+  ...(lead ? [card([el("p", { text: pick(lead) }), el("ul", { class: "checks" }, hints.map((hint) => el("li", { text: pick(hint) })))])] : []));
+  if (found) $("found").scrollIntoView({ block: "nearest" });
 }
 
 function askSpace() {
   const key = `${goal}|${$("store").value.trim()}`;
-  if (!goal || goal === "back" || key === spaceFor) return;
+  if (!FILLS.includes(goal) || key === spaceFor) return;
   spaceFor = key;
   if (PREVIEW) {
     space = window.previewSpace?.(goal) || null;
@@ -316,6 +352,7 @@ function render(s, fresh = true) {
   document.documentElement.lang = LANG;
   for (const node of document.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
   renderStart(s);
+  renderFound(s);
   renderRun(s);
   renderQuestion(s);
   renderSetupWifi(s);
@@ -372,6 +409,7 @@ $("go").addEventListener("click", () => {
     params.wifi_key = $("wifi_key").value;
     params.wifi_hidden = $("wifi_hidden").checked;
   }
+  if (goal === "status") params.at = $("status_at").value;
   send("start", params);
 });
 

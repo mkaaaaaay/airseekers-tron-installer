@@ -54,6 +54,7 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 - [What you need](#what-you-need)
 - [Get started](#get-started)
 - [Safety and your data](#safety-and-your-data)
+- [Check the mower on the network](#check-the-mower-on-the-network)
 - [Repair MowBite OS](#repair-mowbite-os)
 - [Back to the vendor system](#back-to-the-vendor-system)
 - [The MowBite project](#the-mowbite-project)
@@ -72,6 +73,7 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 | **A dry run** | Back up and check only (`check`) makes the backup and runs every check, then ends without writing anything to the mower. |
 | **Goes on after a stop** | Start it again with the same folders and it goes on where it was. A backup that was started is resumed, never replaced. |
 | **Repair** | `repair` writes MowBite OS again when it no longer starts, from the backup folder it was installed with. Map and settings stay. |
+| **A look at the mower** | `status` looks for the mower on your network and tells whether MowBite OS, the planner and the app are there and run, and what to do if not. It needs no cable and changes nothing. |
 | **The way back** | `back` writes the vendor system from your backup, after checking that the backup belongs to this mower. |
 | **In the browser** | Started without arguments it shows its steps on a page in your browser. Commands in a terminal work as well. |
 
@@ -112,7 +114,8 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 3. **Choose what it should do** and the backup folder: install MowBite OS, back up and check only (writes nothing to
    the mower, at the end you can install right away), repair MowBite OS, or write the vendor system back. To install
    or repair it also asks for the name and key of your Wi-Fi: the key goes only to the mower and stays in the backup
-   folder no longer than until the mower is completely written.
+   folder no longer than until the mower is completely written. "Check the mower on the network" is for later and
+   needs neither cable nor folder.
 4. **Connect the Tron** when the page asks for it.
    1. Battery in, Tron off and not on its charging station.
    2. Take off the upper camera unit. A USB-C socket sits behind it.
@@ -136,10 +139,11 @@ mowbite-installer check <backup folder>
 mowbite-installer install <backup folder> [--work <folder>]
 mowbite-installer repair <backup folder> [--work <folder>]
 mowbite-installer back <backup folder>
+mowbite-installer status [<backup folder>|<name or address>]
 ```
 
 `check` makes the backup and runs every check, then ends. `install` with the same backup folder goes on from that
-backup.
+backup. `status` ends with 0 when it found a mower and nothing is broken.
 
 </details>
 
@@ -197,6 +201,19 @@ go back.
 
 A robot mower has a turning blade and drives by itself. Read
 [Safety](https://github.com/mkaaaaaay/mowbite-os#safety) of MowBite OS before the first drive.
+
+## Check the mower on the network
+
+Choose "Check the mower on the network" on the page to see how a mower with MowBite OS is doing, after the
+installation or any time later, or in a terminal:
+
+```
+mowbite-installer status
+```
+
+It finds the mower in your home network by itself; if not, give its name or address. It lists what is wrong first, each
+with what to do, then the versions on the mower. It only reads. When the mower asks for a login, it shows how MowBite
+OS is doing only in the app.
 
 ## Repair MowBite OS
 

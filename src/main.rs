@@ -1,5 +1,6 @@
 //! The installer: without arguments on a page in the browser, else in text mode:
-//! mowbite-installer install|check|repair|back <backup folder> [<release folder>].
+//! mowbite-installer install|check|repair|back <backup folder> [<release folder>], or status for the mowers on the
+//! network.
 
 use anyhow::{Context, Result};
 use mowbite_installer::cli::{self, Args};
@@ -13,13 +14,15 @@ use mowbite_installer::tron::module::{SPACE, Tron, before, check_wifi};
 use mowbite_installer::tron::port::UsbPort;
 use mowbite_installer::tron::{tables, texts::TEXTS};
 use mowbite_installer::web::{Input, Note, PageOwner, Server, Shared, wifi_of};
-use mowbite_installer::{fetch, release};
+use mowbite_installer::{fetch, release, status};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The mower module of this installer, as its release files, its tables and the mowers themselves name it.
+const PLATFORM: &str = "tron";
 /// The page reads the end before the installer goes.
 const LAST_LOOK: Duration = Duration::from_secs(3);
 
@@ -35,19 +38,19 @@ fn tron(
         && let Err(error) = fetch::fetch(
             &fetch::Https::new(),
             signers,
-            "tron",
+            PLATFORM,
             &args.release,
             progress,
         )
     {
         // Without a way to GitHub a release loaded before serves; each of its files is checked again below.
-        if cli::tables(&args.release, signers, "tron").is_err() {
+        if cli::tables(&args.release, signers, PLATFORM).is_err() {
             let why = fetch::failed(&error);
             return Err(error.context(why));
         }
         progress.step("release.kept");
     }
-    let tables = cli::tables(&args.release, signers, "tron")?;
+    let tables = cli::tables(&args.release, signers, PLATFORM)?;
     let named = tables::loader(&tables.raw)?;
     let path = cli::release_file(&args.release, &named.file)?;
     let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
@@ -60,7 +63,20 @@ fn tron(
     ))
 }
 
+/// at: the backup folder of a mower, its name or its address.
+async fn status_mode(at: &str) -> Result<bool> {
+    println!("{}", word("frame.looking"));
+    let found = status::look(PLATFORM, at, Path::new(at)).await?;
+    println!("{}", found.text());
+    Ok(found.good())
+}
+
 async fn text_mode(list: &[String]) -> Result<bool> {
+    match list {
+        [goal] if goal == status::GOAL => return status_mode("").await,
+        [goal, at] if goal == status::GOAL => return status_mode(at).await,
+        _ => {}
+    }
     let args = cli::parse(list)?;
     anyhow::ensure!(
         cli::store_fits(&args.store),
@@ -213,6 +229,30 @@ async fn page_run(shared: &Arc<Shared>, params: &Value) -> Result<bool, Note> {
     .or_else(ended)
 }
 
+/// A look at the network from the page, which stays at the start meanwhile.
+async fn page_status(shared: &Shared, params: &Value) {
+    let typed = |key: &str| params[key].as_str().unwrap_or_default();
+    shared.update(|v| {
+        v.looking = true;
+        v.status = None;
+        v.start_error = None;
+    });
+    let found = status::look(PLATFORM, typed("at"), Path::new(typed("store"))).await;
+    shared.update(|v| {
+        v.looking = false;
+        match found {
+            Ok(found) => v.status = Some(found),
+            Err(error) => {
+                v.start_error = Some(Note {
+                    tone: "bad",
+                    text: explain(TEXTS, &error),
+                    ..Note::default()
+                })
+            }
+        }
+    });
+}
+
 async fn page_mode() -> Result<bool> {
     let shared = Arc::new(Shared::default());
     let server = Server::start(shared.clone())?;
@@ -240,6 +280,10 @@ async fn page_mode() -> Result<bool> {
         let Some(Input::Start(params)) = shared.next(None) else {
             continue;
         };
+        if params["goal"] == status::GOAL {
+            page_status(&shared, &params).await;
+            continue;
+        }
         match page_run(&shared, &params).await {
             Ok(done) => {
                 shared.update(|v| v.closed = true);
@@ -284,7 +328,6 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     // Before the download: a folder that does not fit the goal is told at the start and stays as it was.
     #[tokio::test]
@@ -303,7 +346,7 @@ mod tests {
             }
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        let mut run = Run::new("tron", Goal::Install);
+        let mut run = Run::new(PLATFORM, Goal::Install);
         run.writing = true;
         run.save(dir.path()).unwrap();
         let text = refused("check", dir.path()).await;

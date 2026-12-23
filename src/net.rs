@@ -6,10 +6,11 @@
 use crate::secret::Secret;
 use crate::text::FirstStart;
 use anyhow::{Context, Result, bail, ensure};
-use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
+use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeFilter};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
@@ -20,24 +21,39 @@ const ANSWER: Duration = Duration::from_secs(10);
 const REACH: Duration = Duration::from_secs(2);
 const RESOLVE: Duration = Duration::from_secs(3);
 const BROKER: u16 = 1883;
+/// More than any message of the mower takes; the library stops at 10 KiB otherwise.
+const MAX_MESSAGE: usize = 1 << 20;
 /// The mower on its setup Wi-Fi (shared mode of NetworkManager), tried beside what the search finds.
 pub const SETUP_ADDR: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 42, 0, 1));
-const SETUP_AP: (IpAddr, u16) = (SETUP_ADDR, BROKER);
 
-/// Mowers announced on the local network: (host name, address, port), one row per IPv4 address.
-pub async fn find(wait: Duration) -> Result<Vec<(String, IpAddr, u16)>> {
+/// Where a mower may be.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    /// The name it announces or was looked up by, else the address.
+    pub name: String,
+    pub addr: IpAddr,
+    pub port: u16,
+    /// It announces itself as a mower, here with its platform; at any other address anything may answer.
+    pub announced: Option<String>,
+}
+
+/// The mowers that announce themselves within wait, one row per IPv4 address.
+async fn find(wait: Duration) -> Result<Vec<Candidate>> {
     let daemon = mdns_sd::ServiceDaemon::new()?;
     let events = daemon.browse(SERVICE)?;
     let mut found = Vec::new();
     let until = tokio::time::Instant::now() + wait;
     while let Ok(Ok(event)) = tokio::time::timeout_at(until, events.recv_async()).await {
         if let mdns_sd::ServiceEvent::ServiceResolved(info) = event {
+            let host = info.get_hostname().trim_end_matches('.');
+            let platform = info.get_property_val_str("platform").unwrap_or_default();
             for addr in info.get_addresses_v4() {
-                found.push((
-                    info.get_hostname().trim_end_matches('.').to_owned(),
-                    IpAddr::V4(*addr),
-                    info.get_port(),
-                ));
+                found.push(Candidate {
+                    name: host.strip_suffix(".local").unwrap_or(host).to_owned(),
+                    addr: IpAddr::V4(*addr),
+                    port: info.get_port(),
+                    announced: Some(platform.to_owned()),
+                });
             }
         }
     }
@@ -243,6 +259,45 @@ pub async fn call(addr: IpAddr, port: u16, method: &str, params: Value) -> Resul
     answer
 }
 
+/// The retained messages of topics that the broker at addr gives anyone, as JSON; one it keeps back is left out.
+pub async fn retained(addr: IpAddr, port: u16, topics: &[&str]) -> Result<HashMap<String, Value>> {
+    let id = format!("installer-{:016x}", rand_id());
+    let mut options = MqttOptions::new(id, addr.to_string(), port);
+    options.set_max_packet_size(MAX_MESSAGE, MAX_MESSAGE);
+    let (client, mut events) = AsyncClient::new(options, 10);
+    let work = async {
+        let mut told = HashMap::new();
+        let mut answers = 0;
+        loop {
+            match events.poll().await.context("broker of the mower")? {
+                Event::Incoming(Packet::ConnAck(_)) => {
+                    let all = topics
+                        .iter()
+                        .map(|t| SubscribeFilter::new((*t).to_owned(), QoS::AtMostOnce));
+                    client.subscribe_many(all).await?;
+                    // The broker sends what the first one brings before it answers the second.
+                    client.subscribe(topics[0], QoS::AtMostOnce).await?;
+                }
+                Event::Incoming(Packet::SubAck(_)) => {
+                    answers += 1;
+                    if answers == 2 {
+                        return Ok(told);
+                    }
+                }
+                Event::Incoming(Packet::Publish(p)) => {
+                    if let Ok(message) = serde_json::from_slice(&p.payload) {
+                        told.insert(p.topic, message);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(ANSWER, work)
+        .await
+        .unwrap_or_else(|_| bail!("no answer within 10 s"))
+}
+
 /// The Wi-Fi this PC is on, as the system tells it (NetworkManager, on Windows netsh); None on a cable or when it
 /// does not tell. The page starts from it, the owner may type another one.
 pub fn current_wifi() -> Option<String> {
@@ -315,9 +370,41 @@ async fn resolve(name: String) -> Vec<IpAddr> {
 }
 
 /// Whether addr takes a connection at all, so a silent address costs REACH and not ANSWER.
-async fn reachable(addr: IpAddr, port: u16) -> bool {
+pub async fn reachable(addr: IpAddr, port: u16) -> bool {
     let probe = tokio::net::TcpStream::connect(SocketAddr::new(addr, port));
     matches!(tokio::time::timeout(REACH, probe).await, Ok(Ok(_)))
+}
+
+/// Where mowers may be: announced, known to the resolver of the system under one of names, at one of addresses, and on
+/// their setup Wi-Fi. An address may come more than once.
+pub async fn candidates(names: &[String], addresses: &[IpAddr]) -> Result<Vec<Candidate>> {
+    let resolved = async {
+        let mut out = Vec::new();
+        for name in names {
+            let (local, plain) =
+                tokio::join!(resolve(format!("{name}.local")), resolve(name.clone()));
+            out.extend(local.into_iter().chain(plain).map(|a| (name.clone(), a)));
+        }
+        out
+    };
+    let (announced, resolved) = tokio::join!(find(BROWSE), resolved);
+    let given = addresses
+        .iter()
+        .chain([&SETUP_ADDR])
+        .map(|a| (a.to_string(), *a));
+    let mut out = announced?;
+    out.extend(
+        resolved
+            .into_iter()
+            .chain(given)
+            .map(|(name, addr)| Candidate {
+                name,
+                addr,
+                port: BROKER,
+                announced: None,
+            }),
+    );
+    Ok(out)
 }
 
 /// Finds the mower by its name (from the pack) and confirms its start; remembers the address that answered and
@@ -374,27 +461,16 @@ impl Confirm {
         })
     }
 
-    /// Where the mower may be: announced under its name, known to the resolver of the system, given by the owner,
-    /// and on its setup Wi-Fi.
+    /// Where the mower may be; what announces itself under another name is another one.
     async fn candidates(&self) -> Result<Vec<(IpAddr, u16)>> {
         let name = self.name.borrow().clone();
-        let (browsed, local, plain) = tokio::join!(
-            find(BROWSE),
-            resolve(format!("{name}.local")),
-            resolve(name.clone())
-        );
-        let mut out: Vec<(IpAddr, u16)> = browsed?
-            .into_iter()
-            .filter(|(host, _, _)| {
-                host.strip_suffix(".local")
-                    .unwrap_or(host)
-                    .eq_ignore_ascii_case(&name)
-            })
-            .map(|(_, addr, port)| (addr, port))
-            .collect();
-        out.extend(local.into_iter().chain(plain).map(|a| (a, BROKER)));
-        out.extend(self.given.get().map(|a| (a, BROKER)));
-        out.push(SETUP_AP);
+        let mut out: Vec<(IpAddr, u16)> =
+            candidates(std::slice::from_ref(&name), self.given.get().as_slice())
+                .await?
+                .into_iter()
+                .filter(|c| c.announced.is_none() || c.name.eq_ignore_ascii_case(&name))
+                .map(|c| (c.addr, c.port))
+                .collect();
         let mut seen = std::collections::HashSet::new();
         out.retain(|c| seen.insert(*c));
         Ok(out)
@@ -585,6 +661,65 @@ mod tests {
             ),
             "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
         );
+    }
+
+    /// The broker of a mower in short: takes one client, answers its two subscriptions and sends the retained
+    /// messages in between.
+    fn broker(retained: Vec<(&'static str, String)>) -> u16 {
+        use std::io::{Read, Write};
+        fn packet(stream: &mut std::net::TcpStream) -> Vec<u8> {
+            let mut head = [0; 2];
+            stream.read_exact(&mut head).unwrap();
+            // Every packet of the client is shorter than 128 bytes, so its length takes one.
+            let mut body = vec![0; usize::from(head[1])];
+            stream.read_exact(&mut body).unwrap();
+            body
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            packet(&mut stream);
+            stream.write_all(&[0x20, 2, 0, 0]).unwrap();
+            let first = packet(&mut stream);
+            // Not given to anyone, as with the login on: the code for a refused topic.
+            stream
+                .write_all(&[0x90, 4, first[0], first[1], 0, 0x80])
+                .unwrap();
+            for (topic, message) in retained {
+                let mut out = (topic.len() as u16).to_be_bytes().to_vec();
+                out.extend([topic.as_bytes(), message.as_bytes()].concat());
+                let mut length = out.len();
+                let mut head = vec![0x31];
+                while length > 127 {
+                    head.push((length % 128) as u8 | 0x80);
+                    length /= 128;
+                }
+                head.push(length as u8);
+                stream.write_all(&[head, out].concat()).unwrap();
+            }
+            let second = packet(&mut stream);
+            stream
+                .write_all(&[0x90, 3, second[0], second[1], 0])
+                .unwrap();
+            let _ = stream.read(&mut [0; 16]);
+        });
+        port
+    }
+
+    // The status of the updater is longer than the library takes by itself, and the wait ends with the last message.
+    #[tokio::test]
+    async fn the_retained_messages_of_a_broker() {
+        let long = json!({"notes": "x".repeat(30_000)});
+        let port = broker(vec![
+            ("a/status", long.to_string()),
+            ("a/text", "no JSON".into()),
+        ]);
+        let start = std::time::Instant::now();
+        let home = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let told = retained(home, port, &["a/status", "a/kept"]).await.unwrap();
+        assert_eq!(told, HashMap::from([("a/status".to_owned(), long)]));
+        assert!(start.elapsed() < ANSWER / 2);
     }
 
     // A device with a wrong proof is shown, but the next candidate is asked and the mower found there.

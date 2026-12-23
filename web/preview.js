@@ -38,6 +38,37 @@ const STATES = {
     newer: { text: { de: "Es gibt einen neueren Installer: Version 0.4.0, dieser hier ist 0.3.5. Am besten den neuen laden und mit ihm weitermachen.", en: "There is a newer installer: version 0.4.0, this one is 0.3.5. Best download the new one and go on with it." }, link: "https://github.com/mkaaaaaay/airseekers-tron-installer/releases/latest" } },
   "Start: Fehler": { ...start,
     start_error: { text: { de: "Im Sicherungsordner sind nur 12 GB frei, gebraucht werden etwa 28 GB.", en: "The backup folder has only 12 GB free, about 28 GB are needed." }, code: "space.low" } },
+  "Netz: sucht": { ...start, looking: true },
+  "Netz: neu eingerichtet": { ...start, status: { mowers: [{ name: "mowbite-7f3a", address: "192.168.178.50", link: "http://192.168.178.50/", lines: [
+      { tone: "warn", text: { de: "Die Hardware ist aus: der Mäher fährt und mäht nicht.", en: "The hardware is off: the mower neither drives nor mows." },
+        next: { de: "In der App einschalten; bei einem neuen Mäher gehört das zur Einrichtung.", en: "Switch it on in the app; on a new mower this is part of the setup." } },
+      { tone: "good", text: { de: "MowBite OS läuft.", en: "MowBite OS runs." } },
+      { tone: "good", text: { de: "Die App auf dem Mäher ist da.", en: "The app on the mower is there." }, details: "1.5.0-preview.30" },
+      { tone: "note", text: { de: "Versionen auf dem Mäher:", en: "Versions on the mower:" }, details: "MowBite OS 91a58058eac5, MowBite Planner 0.5.0, MowBite App 1.5.0-preview.30, MowBite Host 91a58058eac5" }] }] } },
+  "Netz: richtet ein": { ...start, status: { mowers: [{ name: "192.168.178.50", address: "192.168.178.50", lines: [
+      { tone: "warn", text: { de: "Der Mäher richtet MowBite OS gerade ein.", en: "The mower is setting up MowBite OS." }, details: "MowBite OS, 42 %",
+        next: { de: "Den Mäher eingeschaltet lassen und in ein paar Minuten noch einmal nachsehen.", en: "Leave the mower on and look again in a few minutes." } },
+      { tone: "warn", text: { de: "Der erste Start ist noch nicht bestätigt. Ohne Bestätigung geht der Mäher nach etwa 10 Minuten zurück in den USB-Modus.", en: "The first start is not confirmed yet. Without it the mower goes back into USB mode after about 10 minutes." },
+        next: { de: "Mit diesem Installer und demselben Sicherungsordner noch einmal installieren: er macht beim ersten Start weiter. Oder in der App „Start bestätigen“ drücken.", en: "Install once more with this installer and the same backup folder: it goes on at the first start. Or press \"Confirm the start\" in the app." } },
+      { tone: "note", text: { de: "Versionen auf dem Mäher:", en: "Versions on the mower:" }, details: "MowBite Host 91a58058eac5" }] }] } },
+  "Netz: Fehler": { ...start, status: { mowers: [{ name: "mowbite-7f3a", address: "192.168.178.50", link: "http://192.168.178.50/", lines: [
+      { tone: "bad", text: { de: "MowBite OS ist mehrmals abgestürzt und bleibt aus.", en: "MowBite OS crashed several times and stays off." },
+        next: { de: "In der App unter Einstellungen › Software und Daten › Updates zur Version davor zurückgehen. Hilft das nicht, MowBite OS mit diesem Installer reparieren; Karte und Einstellungen bleiben.", en: "Go back to the version before in the app under Settings › Software and data › Updates. If that does not help, repair MowBite OS with this installer; map and settings stay." } },
+      { tone: "warn", text: { de: "Das letzte Update ging schief.", en: "The last update went wrong." }, details: "MowBite OS, 91a58058eac5, UNHEALTHY",
+        next: { de: "Mehr dazu in der App unter Einstellungen › Software und Daten › Updates.", en: "More on it in the app under Settings › Software and data › Updates." } },
+      { tone: "good", text: { de: "Die App auf dem Mäher ist da.", en: "The app on the mower is there." }, details: "1.5.0-preview.30" },
+      { tone: "note", text: { de: "Versionen auf dem Mäher:", en: "Versions on the mower:" }, details: "MowBite OS 91a58058eac5, MowBite Planner 0.5.0, MowBite App 1.5.0-preview.30, MowBite Host 91a58058eac5" }] }] } },
+  "Netz: antwortet nicht": { ...start, status: { mowers: [{ name: "mowbite-7f3a", address: "192.168.178.50", lines: [
+      { tone: "bad", text: { de: "Der Mäher ist im Netz, MowBite OS antwortet aber nicht.", en: "The mower is on the network, but MowBite OS does not answer." },
+        next: { de: "Den Mäher aus- und wieder einschalten und nach drei Minuten noch einmal nachsehen. Bleibt es dabei, MowBite OS mit diesem Installer reparieren; Karte und Einstellungen bleiben.", en: "Switch the mower off and on and look again after three minutes. If it stays like this, repair MowBite OS with this installer; map and settings stay." } }] }] } },
+  "Netz: nichts gefunden": { ...start, status: { mowers: [], hints: [
+      { de: "Kein Mäher mit MowBite OS gefunden. Das kannst du prüfen:", en: "No mower with MowBite OS found. What you can check:" },
+      { de: "Ist der Mäher eingeschaltet? Nach dem Einschalten dauert es etwa eine Minute, bis er im Netz ist.", en: "Is the mower switched on? It takes about a minute after that until it is on the network." },
+      { de: "Ist dieser PC im selben Netz wie der Mäher? Aus einem Gast-WLAN oder einem anderen Netz findet der Installer ihn nicht.", en: "Is this PC on the same network as the mower? From a guest Wi-Fi or another network the installer does not find it." },
+      { de: "Hat die Firewall dieses PCs den Installer gesperrt? Er muss in privaten Netzen erlaubt sein.", en: "Did the firewall of this PC block the installer? It has to be allowed on private networks." },
+      { de: "Zeigt dein Router den Mäher? Dann seine Adresse dort ablesen und hier angeben.", en: "Does your router show the mower? Then read its address there and give it here." },
+      { de: "Erreicht der Mäher dein WLAN nicht, öffnet er etwa 3 Minuten nach seinem Start sein eigenes; Name und Schlüssel stehen in setup-wifi.txt im Sicherungsordner. Diesen PC damit verbinden und noch einmal nachsehen.", en: "Should the mower not reach your Wi-Fi, it opens its own about 3 minutes after its start; name and key are in setup-wifi.txt in the backup folder. Join it with this PC and look again." },
+      { de: "Wurde sein erster Start nie bestätigt, ist er wieder im USB-Modus: mit demselben Sicherungsordner noch einmal installieren.", en: "If its first start was never confirmed, it is back in USB mode: install once more with the same backup folder." }] } },
   "Verbinden": { ...base, steps: steps(0), detail: { de: "Wartet auf die Tron im USB-Modus.", en: "Waiting for the Tron in USB mode." },
     guide: [
       { de: "Der Akku bleibt in der Tron. Die Tron steht nicht auf der Ladestation und ist ausgeschaltet.", en: "The battery stays in the Tron. The Tron is off and not on its charging station." },
@@ -143,5 +174,5 @@ for (const name of Object.keys(STATES)) {
 }
 const query = new URLSearchParams(location.search);
 show(query.get("state") || "Start");
-// ?goal=install|check|repair|back chooses the goal on the start page.
+// ?goal=install|check|repair|back|status chooses the goal on the start page.
 document.querySelector(`#goals input[value="${query.get("goal")}"]`)?.click();

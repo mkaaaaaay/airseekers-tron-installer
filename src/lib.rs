@@ -11,6 +11,7 @@ pub mod run;
 pub mod secret;
 pub mod sign;
 pub mod space;
+pub mod status;
 pub mod store;
 #[cfg(test)]
 mod testing;

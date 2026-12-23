@@ -23,7 +23,7 @@
       <h2 data-t="start_title"></h2>
       <div class="choices" role="radiogroup" id="goals"></div>
       <p class="note" id="before" hidden></p>
-      <label class="field"><span data-t="store"></span>
+      <label class="field" id="store_form"><span data-t="store"></span>
         <span class="row">
           <input id="store" type="text" autocomplete="off" spellcheck="false">
           <button class="button small" type="button" id="store_pick" data-t="store_pick"></button>
@@ -47,9 +47,15 @@
         <p class="secondary" data-t="wifi_needed"></p>
         <p class="note" data-tone="warn" id="wifi_other" hidden></p>
       </div>
+      <label class="field" id="status_form" hidden><span data-t="status_at"></span>
+        <input id="status_at" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.178.50">
+        <span class="secondary" data-t="status_at_hint"></span>
+      </label>
       <p class="note" data-tone="bad" role="alert" id="start_error" hidden></p>
       <div class="buttons one"><button class="button" type="button" id="go" disabled></button></div>
     </section>
+
+    <div class="found" id="found" role="status"></div>
 
     <section class="card" id="guide_card" hidden>
       <h2 data-t="guide_title"></h2>
