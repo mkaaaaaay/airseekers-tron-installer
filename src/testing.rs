@@ -5,7 +5,8 @@ use crate::run::{Driver, Goal, Next};
 use crate::secret::Secret;
 use crate::store::Store;
 use anyhow::{Result, bail};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 pub struct Quiet;
@@ -17,35 +18,25 @@ impl Log for Quiet {
     fn info(&self, _: &'static str, _: &str) {}
 }
 
-/// Keeps how far each step came: its code, then its bars.
+type StepBar = (&'static str, Option<(u64, u64)>);
+/// Keeps the last bar of each step.
 #[derive(Default)]
-pub struct Bars(RefCell<Vec<Bar>>);
-enum Bar {
-    Step(&'static str),
-    Bytes(u64, u64),
-}
+pub struct Bars(RefCell<Vec<StepBar>>);
 impl Progress for Bars {
     fn step(&self, code: &'static str) {
-        self.0.borrow_mut().push(Bar::Step(code));
+        self.0.borrow_mut().push((code, None));
     }
     fn bytes(&self, done: u64, total: u64) {
-        self.0.borrow_mut().push(Bar::Bytes(done, total));
+        if let Some((_, bar)) = self.0.borrow_mut().last_mut() {
+            *bar = Some((done, total));
+        }
     }
 }
 impl Bars {
     /// The last bar of the step when it ran last, None without one.
     pub fn last(&self, code: &str) -> Option<(u64, u64)> {
-        let bars = self.0.borrow();
-        let at = bars
-            .iter()
-            .rposition(|b| matches!(b, Bar::Step(c) if *c == code))?;
-        bars[at + 1..]
-            .iter()
-            .map_while(|b| match b {
-                Bar::Bytes(done, total) => Some((*done, *total)),
-                Bar::Step(_) => None,
-            })
-            .last()
+        let steps = self.0.borrow();
+        steps.iter().rev().find(|(c, _)| *c == code)?.1
     }
 }
 
@@ -68,7 +59,7 @@ pub struct Fake {
     pub image: RefCell<PathBuf>,
     /// The error the next write of the kernel ends with.
     pub kernel_error: RefCell<Option<anyhow::Error>>,
-    pub before_backup: RefCell<Option<Finding>>,
+    pub runs_mowbite: Cell<bool>,
     /// What each check was told the folder wrote last.
     pub told_written: RefCell<Vec<Written>>,
 }
@@ -90,11 +81,8 @@ impl Mower for Fake {
     fn texts(&self) -> &'static [(&'static str, &'static str, &'static str)] {
         &[]
     }
-    fn after(&self, goal: Goal) -> &'static [&'static str] {
-        match goal {
-            Goal::Repair => &["fake.after_repair", "fake.after"],
-            _ => &["fake.after"],
-        }
+    fn after(&self, _: Goal) -> &'static str {
+        "fake.after"
     }
     fn space_needed(&self) -> Space {
         Space::default()
@@ -130,8 +118,8 @@ impl Mower for Fake {
             },
         ))
     }
-    async fn before_backup(&self, _: &mut ()) -> Result<Option<Finding>> {
-        Ok(self.before_backup.borrow().clone())
+    async fn runs_mowbite(&self, _: &mut ()) -> Result<bool> {
+        Ok(self.runs_mowbite.get())
     }
     async fn backup(&self, _: &mut (), _: &mut Ctx<'_>) -> Result<Backup> {
         self.calls.borrow_mut().push("backup");
@@ -221,6 +209,36 @@ impl Mower for Fake {
     }
 }
 
+/// The codes with this prefix in the sources and the texts are the same, each text there once and in both languages.
+pub fn codes_match(prefix: &str, sources: &[&str], texts: &[(&str, &str, &str)]) {
+    let plain = |c: char| c.is_ascii_lowercase() || c == '_';
+    let is_code = |rest: &str| !rest.is_empty() && rest.chars().all(plain);
+    let used: BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|source| source.split('"').skip(1).step_by(2))
+        .filter(|text| text.strip_prefix(prefix).is_some_and(is_code))
+        .collect();
+    let have: BTreeSet<&str> = texts.iter().map(|t| t.0).collect();
+    assert_eq!(have.len(), texts.len(), "a code twice");
+    let alone: Vec<_> = used.symmetric_difference(&have).collect();
+    assert!(alone.is_empty(), "without a text or not used: {alone:?}");
+    assert!(texts.iter().all(|t| !t.1.is_empty() && !t.2.is_empty()));
+}
+
+/// The texts of web/preview.js between two marks, in German and English.
+pub fn preview(from: &str, to: &str) -> Vec<(String, String)> {
+    let (_, rest) = include_str!("../web/preview.js").split_once(from).unwrap();
+    let (mut rest, _) = rest.split_once(to).unwrap();
+    let mut next = |key: &str| {
+        let at = rest.find(&format!("{key}: \""))? + key.len() + 2;
+        let mut texts = serde_json::Deserializer::from_str(&rest[at..]).into_iter::<String>();
+        let text = texts.next()?.unwrap();
+        rest = &rest[at + texts.byte_offset()..];
+        Some(text)
+    };
+    std::iter::from_fn(|| Some((next("de")?, next("en")?))).collect()
+}
+
 pub struct World {
     pub dir: tempfile::TempDir,
     pub store: Store,
@@ -268,19 +286,30 @@ impl World {
         self.store.root().to_path_buf()
     }
 
-    pub async fn step<M: Mower>(&mut self, driver: &mut Driver<'_, M>) -> Result<Next> {
-        let taken = driver.run.taken.clone();
-        let mut ctx = Ctx {
+    /// What a call of the mower takes: the context of a first write, the base system and the inputs.
+    pub fn split(&mut self) -> (Ctx<'_>, &BaseImage, &Inputs) {
+        let ctx = Ctx {
             store: &mut self.store,
             work: &self.work,
             tables: &self.tables,
             progress: &self.bars,
             cancel: &self.cancel,
             log: &Quiet,
+            written: Written::Nothing,
+            taken: &[],
+        };
+        (ctx, &self.base, &self.inputs)
+    }
+
+    pub async fn step<M: Mower>(&mut self, driver: &mut Driver<'_, M>) -> Result<Next> {
+        let taken = driver.run.taken.clone();
+        let (ctx, base, inputs) = self.split();
+        let mut ctx = Ctx {
             written: driver.run.last_written(),
             taken: &taken,
+            ..ctx
         };
-        driver.step(&mut ctx, &self.base, &self.inputs).await
+        driver.step(&mut ctx, base, inputs).await
     }
 
     // Steps until the run needs the frame or the owner.

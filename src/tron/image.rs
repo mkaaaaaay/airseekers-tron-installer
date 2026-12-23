@@ -252,13 +252,8 @@ pub async fn write_and_verify<D: Disk>(
 mod tests {
     use super::*;
     use crate::disk::{Fault, FileDisk};
+    use crate::testing::Quiet;
     use std::path::PathBuf;
-
-    struct Quiet;
-    impl Progress for Quiet {
-        fn step(&self, _: &'static str) {}
-        fn bytes(&self, _: u64, _: u64) {}
-    }
 
     fn base(dir: &Path, mark: &[u8]) -> BaseImage {
         let mut img = vec![0x55u8; 64 * 1024];

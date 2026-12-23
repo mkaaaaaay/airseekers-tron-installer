@@ -106,15 +106,9 @@ pub fn plan(
 mod tests {
     use super::*;
     use crate::disk::FileDisk;
-    use crate::mower::Progress;
+    use crate::testing::Quiet;
     use crate::tron::backup::backup;
     use crate::tron::image::write_and_verify;
-
-    struct Quiet;
-    impl Progress for Quiet {
-        fn step(&self, _: &'static str) {}
-        fn bytes(&self, _: u64, _: u64) {}
-    }
 
     fn table() -> Vec<Part> {
         let p = |n: &str, a, b| Part {

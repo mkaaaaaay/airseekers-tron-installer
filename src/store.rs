@@ -203,14 +203,19 @@ impl Store {
 
     /// Removes a file left unfinished by an abort, so create_new can start it again; a finished one stays.
     pub fn discard_unfinished(&mut self, name: &str) -> Result<()> {
-        check_name(name)?;
-        if self.recorded(name)?.is_some() {
-            bail!("{name} is finished and stays");
-        }
-        match std::fs::remove_file(self.root.join(name)) {
+        match std::fs::remove_file(self.not_finished(name)?) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
+    }
+
+    /// The path of a file that may still change: a finished one never does.
+    fn not_finished(&self, name: &str) -> Result<PathBuf> {
+        let path = self.path(name)?;
+        if self.recorded(name)?.is_some() {
+            bail!("{name} is finished and stays");
+        }
+        Ok(path)
     }
 
     /// A file left unfinished by an abort, to see how much of it is whole; None when there is none.
@@ -227,11 +232,9 @@ impl Store {
 
     /// Goes on writing an unfinished file behind its first `len` bytes, whose hash so far is `hash`; the rest goes.
     pub fn go_on(&mut self, name: &str, len: u64, hash: Sha256) -> Result<NewFile> {
-        check_name(name)?;
-        if self.recorded(name)?.is_some() {
-            bail!("{name} is finished and stays");
-        }
-        let mut file = OpenOptions::new().write(true).open(self.root.join(name))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(self.not_finished(name)?)?;
         file.set_len(len)?;
         file.seek(SeekFrom::End(0))?;
         Ok(NewFile {

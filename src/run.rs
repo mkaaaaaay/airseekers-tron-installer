@@ -107,6 +107,9 @@ pub struct Run {
     /// The trial start of the new kernel did not pass: the old kernel stays.
     #[serde(default)]
     pub kernel_kept: bool,
+    /// This install writes over MowBite OS.
+    #[serde(default)]
+    pub repairs: bool,
 }
 
 /// backup.json: who the mower is and what its backup holds.
@@ -150,6 +153,7 @@ impl Run {
             taken: Vec::new(),
             kernel_writing: false,
             kernel_kept: false,
+            repairs: false,
         }
     }
 
@@ -304,14 +308,18 @@ impl<'m, M: Mower> Driver<'m, M> {
     /// The kept run of this backup folder, else one made from its backup.json, else a new one.
     pub fn open(mower: &'m M, store_root: &Path, goal: Goal) -> Result<Self> {
         let kept = Run::kept(store_root, goal)?;
-        let goal = if goal.installs() { Goal::Install } else { goal };
-        let run = match kept {
+        let repair = goal == Goal::Repair;
+        let goal = if repair { Goal::Install } else { goal };
+        let mut run = match kept {
             Some(run) if run.mower != mower.id() => {
                 bail!("frame.other_kind: the backup is of a {}", run.mower)
             }
             Some(run) => run.resumed(goal),
             None => Run::new(mower.id(), goal),
         };
+        if run.step == Step::Connect {
+            run.repairs = repair || run.last_written() == Written::System;
+        }
         let driver = Driver {
             mower,
             run,
@@ -321,6 +329,15 @@ impl<'m, M: Mower> Driver<'m, M> {
         };
         driver.run.save(&driver.root)?;
         Ok(driver)
+    }
+
+    /// The goal as the owner sees it: an install over MowBite OS is a repair.
+    pub fn seen(&self) -> Goal {
+        if self.run.goal == Goal::Install && self.run.repairs {
+            Goal::Repair
+        } else {
+            self.run.goal
+        }
     }
 
     fn to(&mut self, step: Step) -> Result<()> {
@@ -436,10 +453,11 @@ impl<'m, M: Mower> Driver<'m, M> {
             _ if self.run.backup.is_some() => Step::Check,
             _ => Step::Backup,
         };
-        if next == Step::Backup
-            && let Some(reason) = self.mower.before_backup(&mut dev).await?
-        {
-            return self.stopped(vec![reason]);
+        if next == Step::Backup && self.mower.runs_mowbite(&mut dev).await? {
+            return self.stopped(vec![Finding::Stop {
+                code: "frame.runs_mowbite".into(),
+                details: String::new(),
+            }]);
         }
         self.dev = Some(dev);
         self.to(next)?;
@@ -1013,6 +1031,7 @@ mod tests {
         for goal in [Goal::Install, Goal::Repair] {
             let d = Driver::open(&fake, &w.root(), goal).unwrap();
             assert_eq!((d.run.goal, d.run.step), (Goal::Install, Step::FirstStart));
+            assert_eq!(d.seen(), Goal::Repair);
         }
     }
 
@@ -1020,23 +1039,22 @@ mod tests {
     async fn a_mower_not_to_be_backed_up_stops_before_the_long_backup() {
         let mut w = World::new();
         let fake = Fake::default();
-        let stop = Finding::Stop {
-            code: "tron.runs_mowbite".into(),
-            details: String::new(),
-        };
-        *fake.before_backup.borrow_mut() = Some(stop.clone());
+        fake.runs_mowbite.set(true);
         for goal in [Goal::Install, Goal::Check] {
             let mut d = Driver::open(&fake, &w.root(), goal).unwrap();
             let next = w.until_asked(&mut d).await.unwrap();
-            assert_eq!(next, Next::Stopped(vec![stop.clone()]));
+            assert!(
+                matches!(&next, Next::Stopped(f) if matches!(&f[..], [Finding::Stop { code, .. }]
+                    if code == "frame.runs_mowbite"))
+            );
             assert!(d.leave().unwrap());
         }
         assert_eq!(fake.ran("backup"), 0);
         // With a backup of the time before, what the mower runs now is a matter of the checks.
-        *fake.before_backup.borrow_mut() = None;
+        fake.runs_mowbite.set(false);
         let mut d = Driver::open(&fake, &w.root(), Goal::Check).unwrap();
         w.until_asked(&mut d).await.unwrap();
-        *fake.before_backup.borrow_mut() = Some(stop);
+        fake.runs_mowbite.set(true);
         let mut d = Driver::open(&fake, &w.root(), Goal::Repair).unwrap();
         assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Agree(vec![]));
     }

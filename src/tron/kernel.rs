@@ -147,7 +147,7 @@ impl Kernel {
             "kernel.json is not of schema {SCHEMA}"
         );
         ensure!(
-            meta.platform == "tron",
+            meta.platform == super::ID,
             "the kernel is for {}",
             meta.platform
         );

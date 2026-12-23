@@ -12,17 +12,15 @@ use mowbite_installer::store::Store;
 use mowbite_installer::text::{Bar, Owner, explain, german, stopped, text_of, word};
 use mowbite_installer::tron::module::{SPACE, Tron, before, check_wifi};
 use mowbite_installer::tron::port::UsbPort;
-use mowbite_installer::tron::{tables, texts::TEXTS};
+use mowbite_installer::tron::{ID as PLATFORM, tables, texts::TEXTS};
 use mowbite_installer::web::{Input, Note, PageOwner, Server, Shared, wifi_of};
-use mowbite_installer::{fetch, release, status};
+use mowbite_installer::{fetch, release, space, status};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The mower module of this installer, as its release files, its tables and the mowers themselves name it.
-const PLATFORM: &str = "tron";
 /// The page reads the end before the installer goes.
 const LAST_LOOK: Duration = Duration::from_secs(3);
 
@@ -160,13 +158,17 @@ fn start_args(params: &Value) -> Result<(Args, Option<Wifi>), &'static str> {
     ))
 }
 
-/// One start from the page. Err: back to the start with this note, nothing touched the mower.
-async fn page_run(shared: &Arc<Shared>, params: &Value) -> Result<bool, Note> {
-    let refused = |text: String| Note {
+/// Why a start from the page did not go on.
+fn refused(text: String) -> Note {
+    Note {
         tone: "bad",
         text,
         ..Note::default()
-    };
+    }
+}
+
+/// One start from the page. Err: back to the start with this note, nothing touched the mower.
+async fn page_run(shared: &Arc<Shared>, params: &Value) -> Result<bool, Note> {
     let (args, wifi) = start_args(params).map_err(|code| refused(word(code).to_owned()))?;
     // Before the download: a typo in the key costs no wait.
     if let Some(wifi) = &wifi {
@@ -242,13 +244,7 @@ async fn page_status(shared: &Shared, params: &Value) {
         v.looking = false;
         match found {
             Ok(found) => v.status = Some(found),
-            Err(error) => {
-                v.start_error = Some(Note {
-                    tone: "bad",
-                    text: explain(TEXTS, &error),
-                    ..Note::default()
-                })
-            }
+            Err(error) => v.start_error = Some(refused(explain(TEXTS, &error))),
         }
     });
 }
@@ -261,8 +257,9 @@ async fn page_mode() -> Result<bool> {
         v.lang = if german() { "de" } else { "en" };
         v.view = "start";
         for goal in Goal::ALL {
+            let text = text_of(TEXTS, before(goal));
             v.before
-                .insert(goal.id(), text_of(TEXTS, before(goal)).to_owned());
+                .insert(goal.id(), space::fill(text, cli::needs(goal, SPACE)));
         }
         v.store = default_store().display().to_string();
         v.wifi_now = wifi_now;

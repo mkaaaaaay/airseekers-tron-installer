@@ -287,8 +287,10 @@ pub struct Setup {
 
 /// The name of the mower a backup folder belongs to, once it has a sheet.
 pub fn name_in(store: &Path) -> Option<String> {
-    let named = store.join(SHEET).is_file().then(|| setup(store).ok())?;
-    named.map(|setup| setup.name)
+    if !store.join(SHEET).is_file() {
+        return None;
+    }
+    setup(store).ok().map(|setup| setup.name)
 }
 
 /// The mower's name, the key of its setup Wi-Fi and its install id: made once per backup folder, then read from the
@@ -529,7 +531,11 @@ pub async fn run<M: Mower>(
     );
     let before = mower.before(args.goal);
     if !before.is_empty() {
-        println!("{}", text::text_of(mower.texts(), before));
+        let need = needs(args.goal, mower.space_needed());
+        println!(
+            "{}",
+            crate::space::fill(text::text_of(mower.texts(), before), need)
+        );
     }
     let bar = Bar::new(mower.texts());
     let mut wifi = || ask_wifi(mower);

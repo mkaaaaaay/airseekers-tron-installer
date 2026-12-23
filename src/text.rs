@@ -6,7 +6,7 @@ use crate::mower::{
     BaseImage, Cancel, Channel, Ctx, Finding, Inputs, Log, Mower, Progress, Tables, Wifi, WorkDir,
     Written,
 };
-use crate::run::{Driver, Goal, Next, Run, Step};
+use crate::run::{Driver, Goal, Next, Step};
 use crate::secret::Secret;
 use crate::store::Store;
 use anyhow::Result;
@@ -430,6 +430,13 @@ const FRAME: &[(&str, &str, &str)] = &[
         "This folder holds no backup of this mower. Choose the folder the installer backed it up into.",
     ),
     (
+        "frame.runs_mowbite",
+        "Auf diesem Mäher ist schon MowBite OS. Zum Neuschreiben „MowBite OS reparieren“ wählen, zum Zurückgehen \
+         „Original-System zurückschreiben“, beides mit dem Sicherungsordner, mit dem es installiert wurde.",
+        "This mower already has MowBite OS. To write it again choose \"Repair MowBite OS\", to go back \"Write the \
+         original system back\", both with the backup folder it was installed with.",
+    ),
+    (
         "frame.other_kind",
         "Die Sicherung in diesem Ordner gehört zu einem anderen Mähertyp.",
         "The backup in this folder belongs to another kind of mower.",
@@ -550,6 +557,13 @@ const FRAME: &[(&str, &str, &str)] = &[
          does the backup in the folder. Write MowBite OS again?",
     ),
     (
+        "frame.after_repair",
+        "Karte, Station, Zeitplan und Einstellungen sind noch da. In der App noch einmal einstellen: die Hardware \
+         einschalten, dazu weitere WLANs, SSH und automatische Updates, wenn du sie hattest.",
+        "Map, dock, schedule and settings are still there. Set again in the app: switch the hardware on, and further \
+         Wi-Fi networks, SSH and automatic updates if you had them.",
+    ),
+    (
         "frame.answer_write_os",
         "MowBite OS schreiben",
         "Write MowBite OS",
@@ -624,8 +638,8 @@ const FRAME: &[(&str, &str, &str)] = &[
          Kabel stecken lassen: der Installer bietet dann an, mit einem anderen WLAN neu zu schreiben oder das \
          Original-System zurückzuschreiben.",
         "Without a confirmed start the mower goes back into USB mode by itself about 10 minutes after its start. \
-         Leave the cable in: the installer then offers to write again with another Wi-Fi or to write the vendor \
-         system back.",
+         Leave the cable in: the installer then offers to write again with another Wi-Fi or to write the \
+         original system back.",
     ),
     ("frame.wifi_name", "WLAN-Name", "Wi-Fi name"),
     (
@@ -1030,6 +1044,14 @@ pub fn text_of<'a>(texts: &[(&str, &'a str, &'a str)], code: &'a str) -> &'a str
         .map_or(code, |&(_, de, en)| if german() { de } else { en })
 }
 
+/// The text of a code of the module or of the frame, or the code when neither has it.
+fn known<'a>(texts: &[(&str, &'a str, &'a str)], code: &'a str) -> &'a str {
+    match text_of(texts, code) {
+        same if same == code => text_of(FRAME, code),
+        text => text,
+    }
+}
+
 /// An error with a code in its chain ("tron.no_serial: ..." or the code alone) with the text of the code from there
 /// on; codes of the mower module and of the frame.
 pub fn explain(texts: &[(&str, &str, &str)], error: &anyhow::Error) -> String {
@@ -1039,10 +1061,7 @@ pub fn explain(texts: &[(&str, &str, &str)], error: &anyhow::Error) -> String {
         if !texts.iter().chain(FRAME).any(|(key, _, _)| *key == code) {
             continue;
         }
-        let text = match text_of(texts, code) {
-            same if same == code => word(code),
-            text => text,
-        };
+        let text = known(texts, code);
         let rest = std::iter::once(rest)
             .chain(causes[i + 1..].iter().map(String::as_str))
             .filter(|part| !part.is_empty())
@@ -1068,7 +1087,7 @@ fn lines(texts: &[(&str, &str, &str)], findings: &[Finding]) -> Vec<String> {
                 Finding::Info { code, details } => ("frame.note", code, details),
                 Finding::Offer { code, details } => ("frame.offer", code, details),
             };
-            let text = text_of(texts, code);
+            let text = known(texts, code);
             if details.is_empty() {
                 format!("{}: {text}", word(kind))
             } else {
@@ -1103,10 +1122,8 @@ pub async fn run<M: Mower, F: FirstStart>(
     let root = store.root().to_path_buf();
     let texts = mower.texts();
     let mut driver = Driver::open(mower, &root, goal)?;
-    let mut goal = goal;
     if driver.run.step == Step::Connect {
-        goal = as_seen(goal, &driver.run);
-        owner.goal(goal);
+        owner.goal(driver.seen());
     }
     if goal == Goal::Back
         && driver.run.last_written() == Written::Nothing
@@ -1248,19 +1265,15 @@ pub async fn run<M: Mower, F: FirstStart>(
                 if !findings.iter().any(|f| matches!(f, Finding::Warn { .. })) {
                     shown.insert(0, word("frame.checks_passed").to_owned());
                 }
+                let [ask, yes] = if driver.seen() == Goal::Repair {
+                    ["frame.write_ask_again", "frame.answer_write_again"]
+                } else {
+                    ["frame.write_ask", "frame.answer_write_os"]
+                };
                 if !owner.agree(&Ask {
                     findings: shown,
-                    text: word(if goal == Goal::Repair {
-                        "frame.write_ask_again"
-                    } else {
-                        "frame.write_ask"
-                    })
-                    .to_owned(),
-                    yes: word(if goal == Goal::Repair {
-                        "frame.answer_write_again"
-                    } else {
-                        "frame.answer_write_os"
-                    }),
+                    text: word(ask).to_owned(),
+                    yes: word(yes),
                     no: word("frame.answer_write_nothing"),
                 }) {
                     return leave(&mut driver, owner);
@@ -1537,8 +1550,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                     match typed.for_install(inputs) {
                         Ok(()) => {
                             driver.install_now()?;
-                            goal = as_seen(Goal::Install, &driver.run);
-                            owner.goal(goal);
+                            owner.goal(driver.seen());
                             continue;
                         }
                         Err(error) => owner.error(&explain(texts, &error)),
@@ -1547,21 +1559,19 @@ pub async fn run<M: Mower, F: FirstStart>(
                 owner.end(
                     true,
                     &word("frame.checked_next").replace("{folder}", &root.display().to_string()),
-                    &later(texts, mower.after(Goal::Check)),
+                    later(texts, mower.after(Goal::Check)).as_slice(),
                 );
                 return Ok(true);
             }
             Next::Done => {
-                if driver.run.goal == Goal::Back {
-                    goal = Goal::Back;
-                }
+                let goal = driver.seen();
                 let name = &inputs.device_name;
                 let mut more = Vec::new();
                 let text = match (goal, found) {
                     (Goal::Back, _) => word("frame.done_back").to_owned(),
                     (_, Some(crate::net::SETUP_ADDR)) => {
                         owner.app(&setup_url());
-                        more.extend(later(texts, &[mower.setup_wifi_later()]));
+                        more.extend(later(texts, mower.setup_wifi_later()));
                         word("frame.done_install_setup").replace("{setup}", &setup_url())
                     }
                     (_, Some(addr)) => {
@@ -1587,6 +1597,9 @@ pub async fn run<M: Mower, F: FirstStart>(
                     // Again when the first try failed or an earlier start of the installer made it.
                     told = told || tell_channel(first, inputs.channel, &log).await;
                     more.push(word(channel_text(inputs.channel, told)).to_owned());
+                }
+                if goal == Goal::Repair {
+                    more.push(word("frame.after_repair").to_owned());
                 }
                 more.extend(later(texts, mower.after(goal)));
                 if goal == Goal::Back {
@@ -1668,22 +1681,9 @@ fn setup_url() -> String {
     format!("http://{}/", crate::net::SETUP_ADDR)
 }
 
-/// The goal as the owner sees it: an install over the system this folder wrote is a repair.
-fn as_seen(goal: Goal, run: &Run) -> Goal {
-    if goal == Goal::Install && run.last_written() == Written::System {
-        Goal::Repair
-    } else {
-        goal
-    }
-}
-
-/// The texts of the codes of the mower module, as far as it names them.
-fn later(texts: &[(&str, &'static str, &'static str)], codes: &[&'static str]) -> Vec<String> {
-    codes
-        .iter()
-        .filter(|code| !code.is_empty())
-        .map(|code| text_of(texts, code).to_owned())
-        .collect()
+/// The text of a code of the mower module, none when it names none.
+fn later(texts: &[(&str, &'static str, &'static str)], code: &'static str) -> Option<String> {
+    (!code.is_empty()).then(|| text_of(texts, code).to_owned())
 }
 
 #[cfg(test)]
@@ -2208,15 +2208,22 @@ mod tests {
             assert_eq!(owner.asked.borrow().last().unwrap(), word(question));
             let ended = owner.ended.borrow();
             let has = |code: &str| ended.iter().any(|line| line == code);
-            assert!(has("fake.after") && has("fake.after_repair") == (seen == Goal::Repair));
+            let repaired = has(word("frame.after_repair"));
+            assert!(has("fake.after") && repaired == (seen == Goal::Repair));
         }
-        // Closed at the first start of the first install: that one goes on.
+        // Closed at its first start a run goes on as what it was, whatever the owner chooses then.
         let mut w = World::new();
-        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
-        w.after_yes(&mut d).await.unwrap();
-        let owner = Script::agreeing();
-        assert!(go(&mut w, &fake, &owner, vec![]).await.unwrap());
-        assert!(owner.goals.borrow().is_empty());
+        for (closed, chosen) in [(Goal::Install, Goal::Repair), (Goal::Repair, Goal::Install)] {
+            let mut d = Driver::open(&fake, &w.root(), closed).unwrap();
+            w.after_yes(&mut d).await.unwrap();
+            let owner = Script::agreeing();
+            let first = Confirms::new(vec![]);
+            assert!(start(&mut w, &fake, &owner, chosen, &first).await.unwrap());
+            assert!(owner.goals.borrow().is_empty());
+            let ended = owner.ended.borrow();
+            let repaired = ended.iter().any(|line| line == word("frame.after_repair"));
+            assert_eq!(repaired, closed == Goal::Repair);
+        }
     }
 
     #[tokio::test(start_paused = true)]

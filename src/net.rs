@@ -18,7 +18,7 @@ pub const SERVICE: &str = "_mowbite._tcp.local.";
 const BROWSE: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(10);
 /// An address that takes no connection within this is not asked: a search round stays short.
-const REACH: Duration = Duration::from_secs(2);
+pub const REACH: Duration = Duration::from_secs(2);
 const RESOLVE: Duration = Duration::from_secs(3);
 const BROKER: u16 = 1883;
 /// More than any message of the mower takes; the library stops at 10 KiB otherwise.
@@ -252,11 +252,16 @@ pub async fn call(addr: IpAddr, port: u16, method: &str, params: Value) -> Resul
             }
         }
     };
-    let answer = tokio::time::timeout(ANSWER, work)
-        .await
-        .unwrap_or_else(|_| bail!("no answer within 10 s"));
+    let answer = in_time(work).await;
     let _ = client.disconnect().await;
     answer
+}
+
+/// What work gives within ANSWER.
+async fn in_time<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(ANSWER, work)
+        .await
+        .unwrap_or_else(|_| bail!("no answer within {} s", ANSWER.as_secs()))
 }
 
 /// The retained messages of topics that the broker at addr gives anyone, as JSON; one it keeps back is left out.
@@ -293,9 +298,7 @@ pub async fn retained(addr: IpAddr, port: u16, topics: &[&str]) -> Result<HashMa
             }
         }
     };
-    tokio::time::timeout(ANSWER, work)
-        .await
-        .unwrap_or_else(|_| bail!("no answer within 10 s"))
+    in_time(work).await
 }
 
 /// The Wi-Fi this PC is on, as the system tells it (NetworkManager, on Windows netsh); None on a cable or when it
@@ -375,9 +378,8 @@ pub async fn reachable(addr: IpAddr, port: u16) -> bool {
     matches!(tokio::time::timeout(REACH, probe).await, Ok(Ok(_)))
 }
 
-/// Where mowers may be: announced, known to the resolver of the system under one of names, at one of addresses, and on
-/// their setup Wi-Fi. An address may come more than once.
-pub async fn candidates(names: &[String], addresses: &[IpAddr]) -> Result<Vec<Candidate>> {
+/// Where mowers may be: announced, under one of names, at the address given, on their setup Wi-Fi; some more than once.
+pub async fn candidates(names: &[String], given: Option<IpAddr>) -> Result<Vec<Candidate>> {
     let resolved = async {
         let mut out = Vec::new();
         for name in names {
@@ -388,10 +390,10 @@ pub async fn candidates(names: &[String], addresses: &[IpAddr]) -> Result<Vec<Ca
         out
     };
     let (announced, resolved) = tokio::join!(find(BROWSE), resolved);
-    let given = addresses
-        .iter()
-        .chain([&SETUP_ADDR])
-        .map(|a| (a.to_string(), *a));
+    let given = given
+        .into_iter()
+        .chain([SETUP_ADDR])
+        .map(|a| (a.to_string(), a));
     let mut out = announced?;
     out.extend(
         resolved
@@ -464,13 +466,12 @@ impl Confirm {
     /// Where the mower may be; what announces itself under another name is another one.
     async fn candidates(&self) -> Result<Vec<(IpAddr, u16)>> {
         let name = self.name.borrow().clone();
-        let mut out: Vec<(IpAddr, u16)> =
-            candidates(std::slice::from_ref(&name), self.given.get().as_slice())
-                .await?
-                .into_iter()
-                .filter(|c| c.announced.is_none() || c.name.eq_ignore_ascii_case(&name))
-                .map(|c| (c.addr, c.port))
-                .collect();
+        let mut out: Vec<(IpAddr, u16)> = candidates(std::slice::from_ref(&name), self.given.get())
+            .await?
+            .into_iter()
+            .filter(|c| c.announced.is_none() || c.name.eq_ignore_ascii_case(&name))
+            .map(|c| (c.addr, c.port))
+            .collect();
         let mut seen = std::collections::HashSet::new();
         out.retain(|c| seen.insert(*c));
         Ok(out)

@@ -8,8 +8,8 @@ const BEFORE = {
     en: "Before you start: vendor software 1.3.32 or 1.3.33 on the Tron (the installer checks this), battery at least half full, about 28 GB free in the backup folder (42 GB on a drive with exFAT). The backup brings the original system back at any time. Should something break off, start the installer again with the same folder.",
   },
   check: {
-    de: "Vorher: Akku mindestens halb voll, etwa 25 GB frei im Sicherungsordner.",
-    en: "Before you start: battery at least half full, about 25 GB free in the backup folder.",
+    de: "Vorher: Akku mindestens halb voll, etwa 25 GB frei im Sicherungsordner. Am Ende kannst du gleich installieren. Später geht es mit derselben Sicherung nur weiter, wenn die Tron dazwischen nicht startet.",
+    en: "Before you start: battery at least half full, about 25 GB free in the backup folder. At the end you can install right away. Later it goes on from the same backup only if the Tron does not start in between.",
   },
   repair: {
     de: "Vorher: den Sicherungsordner wählen, mit dem MowBite OS installiert wurde (der Installer prüft, ob er passt), Akku mindestens halb voll, etwa 3 GB frei (auf einem Laufwerk mit exFAT 17 GB). Karte, Station, Zeitplan und Einstellungen bleiben. Danach in der App noch einmal einstellen: Hardware einschalten, weitere WLANs, SSH und automatische Updates.",

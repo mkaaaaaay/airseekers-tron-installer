@@ -234,7 +234,7 @@ for the installation.
 
 ## Back to the vendor system
 
-Choose "Write the vendor system back" on the page, or in a terminal:
+Choose "Write the original system back" on the page, or in a terminal:
 
 ```
 mowbite-installer back <backup folder>

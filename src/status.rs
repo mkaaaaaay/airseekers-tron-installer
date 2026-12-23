@@ -20,8 +20,9 @@ const HOST: &str = "mowbite/host/status";
 const UPDATE: &str = "mowbite/update/status";
 const BRIDGE: &str = "mowbite/bridge/status";
 const AUTH: &str = "mowbite/auth/status";
-/// The name the updater gives the app.
-const APP: &str = "MowBite App";
+/// The app for the updater, and its name for a mower whose updater does not tell of it.
+const APP: &str = "app";
+const APP_NAME: &str = "MowBite App";
 const APP_PORT: u16 = 80;
 const APP_ANSWER: Duration = Duration::from_secs(5);
 const MAX_APP_JSON: u64 = 64 << 10;
@@ -116,28 +117,28 @@ struct Seen {
     told: HashMap<String, Value>,
 }
 
-/// The mowers of platform on the network. Beside those that announce themselves the one the owner typed, by its name or
-/// address, and the one the backup folder belongs to.
+/// The mowers of platform on the network: those that announce themselves, the one typed and that of the backup folder.
 pub async fn look(platform: &str, typed: &str, store: &Path) -> Result<Status> {
     let (names, address) = places(typed, store);
-    let mut mowers: Vec<Report> = Vec::new();
     let mut asked = Vec::new();
-    for at in net::candidates(&names, address.as_slice()).await? {
+    let mut answers = Vec::new();
+    for at in net::candidates(&names, address).await? {
         let other = at
             .announced
             .as_ref()
             .is_some_and(|p| !p.is_empty() && p != platform);
-        if other || asked.contains(&at.addr) || mowers.iter().any(|m| m.name == at.name) {
-            continue;
+        if !other && !asked.contains(&at.addr) {
+            asked.push(at.addr);
+            answers.push(tokio::spawn(
+                async move { (read(at.addr, at.port).await, at) },
+            ));
         }
-        asked.push(at.addr);
-        let seen = read(
-            SocketAddr::new(at.addr, at.port),
-            SocketAddr::new(at.addr, APP_PORT),
-        )
-        .await;
-        mowers.extend(report(&at, &seen));
     }
+    let mut seen = Vec::new();
+    for answer in answers {
+        seen.push(answer.await?);
+    }
+    let mowers = reports(seen);
     let hints = if mowers.is_empty() { HINTS } else { &[] };
     Ok(Status {
         mowers,
@@ -159,15 +160,17 @@ fn places(typed: &str, store: &Path) -> (Vec<String>, Option<IpAddr>) {
     )
 }
 
-async fn read(broker: SocketAddr, app: SocketAddr) -> Seen {
+/// Asks one address: its broker at port, and the app.
+async fn read(addr: IpAddr, port: u16) -> Seen {
     let told = async {
-        if !net::reachable(broker.ip(), broker.port()).await {
+        if !net::reachable(addr, port).await {
             return HashMap::new();
         }
-        net::retained(broker.ip(), broker.port(), &[HOST, UPDATE, BRIDGE, AUTH])
+        net::retained(addr, port, &[HOST, UPDATE, BRIDGE, AUTH])
             .await
             .unwrap_or_default()
     };
+    let app = SocketAddr::new(addr, APP_PORT);
     let app = tokio::task::spawn_blocking(move || app_at(app).unwrap_or(App::Silent));
     let (told, app) = tokio::join!(told, app);
     Seen {
@@ -182,6 +185,7 @@ fn app_at(addr: SocketAddr) -> Result<App> {
         // The mower is in the home network, never behind the proxy of the PC.
         .proxy(None)
         .max_redirects(0)
+        .timeout_connect(Some(net::REACH))
         .timeout_global(Some(APP_ANSWER))
         .http_status_as_error(false)
         .build()
@@ -199,6 +203,18 @@ fn app_at(addr: SocketAddr) -> Result<App> {
         503 => Ok(App::Missing),
         other => bail!("HTTP {other}"),
     }
+}
+
+/// One row for each mower: of its addresses the first that answers, else the first.
+fn reports(mut seen: Vec<(Seen, Candidate)>) -> Vec<Report> {
+    seen.sort_by_key(|(seen, _)| seen.told.is_empty() && seen.app == App::Silent);
+    let mut mowers: Vec<Report> = Vec::new();
+    for (seen, at) in &seen {
+        if mowers.iter().all(|mower| mower.name != at.name) {
+            mowers.extend(report(at, seen));
+        }
+    }
+    mowers
 }
 
 /// None for an address that was only tried and has nothing of MowBite OS.
@@ -248,10 +264,10 @@ fn components(update: &Value) -> impl Iterator<Item = &Value> {
 
 /// The names of what belongs on the mower and is not there.
 fn missing<'a>(update: &'a Value, app: &App) -> Vec<&'a str> {
-    let gaps = components(update).filter(|part| part["running"].is_null());
-    let mut names: Vec<&str> = gaps.filter_map(|part| part["name"].as_str()).collect();
-    if *app == App::Missing && !names.contains(&APP) {
-        names.push(APP);
+    let gaps = || components(update).filter(|part| part["running"].is_null());
+    let mut names: Vec<&str> = gaps().filter_map(|part| part["name"].as_str()).collect();
+    if *app == App::Missing && !gaps().any(|part| part["id"] == APP) {
+        names.push(APP_NAME);
     }
     names
 }
@@ -379,8 +395,8 @@ fn versions(update: &Value, key: &str) -> String {
 
 /// The name of the component with this id.
 fn named(update: &Value, id: &Value) -> Option<String> {
-    let mut all = update["components"].as_array()?.iter();
-    Some(all.find(|c| c["id"] == *id)?["name"].as_str()?.to_owned())
+    let part = components(update).find(|part| part["id"] == *id)?;
+    Some(part["name"].as_str()?.to_owned())
 }
 
 fn line(tone: Tone, code: &'static str) -> Line {
@@ -624,6 +640,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing;
     use serde_json::json;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -897,6 +914,41 @@ mod tests {
     }
 
     #[test]
+    fn a_mower_with_two_addresses_is_shown_once_and_where_it_answers() {
+        let at = |name: &str, addr: &str| Candidate {
+            name: name.into(),
+            addr: addr.parse().unwrap(),
+            port: 1883,
+            announced: Some("tron".into()),
+        };
+        let silent = || Seen {
+            app: App::Silent,
+            told: HashMap::new(),
+        };
+        let shown = |seen| {
+            let shown = reports(seen).into_iter().map(|m| (m.name, m.address));
+            shown.collect::<Vec<_>>()
+        };
+        let row = |name: &str, addr: &str| (name.to_owned(), addr.to_owned());
+        let (one, two) = ("mowbite-ab12", "mowbite-cd34");
+        let seen = vec![
+            (silent(), at(one, "10.0.0.1")),
+            (silent(), at(two, "192.168.1.6")),
+            (healthy(), at(one, "192.168.1.5")),
+            (healthy(), at(one, "192.168.1.7")),
+        ];
+        assert_eq!(
+            shown(seen),
+            [row(one, "192.168.1.5"), row(two, "192.168.1.6")]
+        );
+        let seen = vec![
+            (silent(), at(one, "10.0.0.1")),
+            (silent(), at(one, "192.168.1.5")),
+        ];
+        assert_eq!(shown(seen), [row(one, "10.0.0.1")]);
+    }
+
+    #[test]
     fn the_end_is_good_only_with_a_mower_and_without_a_fault() {
         let end = |lines: Vec<Vec<Line>>| Status {
             mowers: lines
@@ -997,23 +1049,17 @@ mod tests {
 
     #[test]
     fn every_code_has_a_text_and_every_text_a_code() {
-        let source = include_str!("status.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        let mut count = HashMap::new();
-        for code in source.split('"').skip(1).step_by(2) {
-            if code.strip_prefix("status.").is_some_and(|r| !r.is_empty()) {
-                *count.entry(code).or_insert(0) += 1;
-            }
+        let (code, _) = include_str!("status.rs").split_once("const TEXTS").unwrap();
+        testing::codes_match("status.", &[code], TEXTS);
+    }
+
+    #[test]
+    fn the_preview_of_the_page_shows_these_texts() {
+        let shown = testing::preview("\"Netz: sucht\"", "\"Verbinden\"");
+        assert!(shown.len() > 20, "{}", shown.len());
+        for (de, en) in shown {
+            let known = TEXTS.iter().any(|t| (t.1, t.2) == (&de, &en));
+            assert!(known, "{de}\n{en}");
         }
-        for (code, de, en) in TEXTS {
-            assert!(
-                count.remove(code).is_some_and(|n| n > 1),
-                "{code} is not used"
-            );
-            assert!(!de.is_empty() && !en.is_empty(), "{code}");
-        }
-        assert!(count.is_empty(), "no text for {:?}", count.keys());
     }
 }

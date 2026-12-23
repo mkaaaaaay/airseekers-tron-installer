@@ -4,11 +4,10 @@
 
 use crate::mower::{BaseImage, Progress, Tables, open_base};
 use crate::sign::Signers;
+use crate::store::sha256_of;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::path::Path;
 
 const SCHEMA: u64 = 1;
@@ -106,31 +105,25 @@ pub fn base(
         pack_fits(&s.pack, s.size),
         "the pack file of base.json does not lie inside the image"
     );
-    let mut file = open_base(image)?;
+    let file = open_base(image)?;
     progress.step("release.check_base");
-    let mut hash = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
     let mut size = 0u64;
-    loop {
-        let n = file.read(&mut buf).with_context(|| name.to_string())?;
-        if n == 0 {
-            break;
-        }
-        size += n as u64;
+    let got = sha256_of(file, &mut |n| {
+        size += n;
         ensure!(
             size <= s.size,
-            "{name} gives more than the {} bytes base.json says",
+            "more than the {} bytes of base.json",
             s.size
         );
-        hash.update(&buf[..n]);
         progress.bytes(size, s.size);
-    }
+        Ok(())
+    })
+    .with_context(|| name.to_string())?;
     ensure!(
         size == s.size,
         "{name} gives {size} bytes, base.json says {}",
         s.size
     );
-    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     ensure!(
         got == s.sha256,
         "{name} is not the signed base system (sha256 {got})"
@@ -148,6 +141,7 @@ mod tests {
     use super::*;
     use crate::testing::{Quiet, signed};
     use serde_json::json;
+    use sha2::{Digest, Sha256};
 
     fn signers(public: &str) -> Signers {
         Signers::parse(&format!(

@@ -143,6 +143,12 @@ function withCode(text, code) {
   return code ? [span, el("span", { class: "code", text: code })] : [span];
 }
 
+const card = (parts) => el("section", { class: "card" }, parts);
+// A step of the run or a line about a mower, with its mark.
+const row = (state, parts) => el("li", { "data-state": state },
+  [el("span", { class: "mark", html: MARKS[state] || "" }), el("div", {}, parts)]);
+const openApp = (href) => el("a", { class: "button primary", href, target: "_blank", rel: "noopener", text: t("open_app") });
+
 // The parts of the page, each shown from the state alone.
 
 function renderStart(s) {
@@ -200,6 +206,18 @@ function renderStart(s) {
   $("go").disabled = !goal || sending || !!s.looking;
 }
 
+const mowerCard = (mower) => card([
+  el("div", {}, [el("h2", { text: mower.name }), mower.name !== mower.address && el("div", { class: "secondary", text: mower.address })]),
+  el("ul", { class: "steps" }, mower.lines.map((line) => row(TONES[line.tone], [
+    el("div", { class: line.next ? "title" : "", text: pick(line.text) }),
+    line.details && el("div", { class: "secondary", text: line.details }),
+    line.next && el("div", { text: pick(line.next) })]))),
+  mower.link && openApp(mower.link)]);
+
+const hintsCard = ([lead, ...hints]) => card([
+  el("p", { text: pick(lead) }),
+  el("ul", { class: "checks" }, hints.map((hint) => el("li", { text: pick(hint) })))]);
+
 // Built again only when it changed, not on every poll.
 let foundShown = "";
 function renderFound(s) {
@@ -207,18 +225,7 @@ function renderFound(s) {
   const shown = JSON.stringify([LANG, found]);
   if (shown === foundShown) return;
   foundShown = shown;
-  const card = (children) => el("section", { class: "card" }, children);
-  const [lead, ...hints] = found?.hints || [];
-  $("found").replaceChildren(...(found?.mowers || []).map((mower) => card([
-    el("div", {}, [el("h2", { text: mower.name }), mower.name !== mower.address && el("div", { class: "secondary", text: mower.address })]),
-    el("ul", { class: "steps" }, mower.lines.map((line) => el("li", { "data-state": TONES[line.tone] }, [
-      el("span", { class: "mark", html: MARKS[TONES[line.tone]] }),
-      el("div", {}, [
-        el("div", { class: line.next ? "title" : "", text: pick(line.text) }),
-        line.details && el("div", { class: "secondary", text: line.details }),
-        line.next && el("div", { text: pick(line.next) })])]))),
-    mower.link && el("a", { class: "button primary", href: mower.link, target: "_blank", rel: "noopener", text: t("open_app") })])),
-  ...(lead ? [card([el("p", { text: pick(lead) }), el("ul", { class: "checks" }, hints.map((hint) => el("li", { text: pick(hint) })))])] : []));
+  $("found").replaceChildren(...(found?.mowers || []).map(mowerCard), ...(found?.hints ? [hintsCard(found.hints)] : []));
   if (found) $("found").scrollIntoView({ block: "nearest" });
 }
 
@@ -244,20 +251,20 @@ function renderRun(s) {
   if (s.view !== "run") return;
   $("run_title").textContent = !s.end ? t("run_" + s.goal) : s.end.tone === "good" ? t("end_ok_" + s.goal) : t("end_stopped");
   $("steps").replaceChildren(...s.steps.map((step) => {
-    const text = el("div", {}, [el("div", { class: "title", text: t("step_" + step.id) })]);
-    if (step.state === "waiting") text.append(el("div", { class: "secondary", text: t("waiting") }));
+    const parts = [el("div", { class: "title", text: t("step_" + step.id) })];
+    if (step.state === "waiting") parts.push(el("div", { class: "secondary", text: t("waiting") }));
     if (step.state === "running") {
-      if (s.detail) text.append(el("div", { class: "secondary", text: pick(s.detail) }));
+      if (s.detail) parts.push(el("div", { class: "secondary", text: pick(s.detail) }));
       if (s.progress) {
         const share = Math.min(100, (100 * s.progress.done) / Math.max(1, s.progress.total));
         const fill = el("span");
         fill.style.width = `${share}%`;
-        text.append(el("div", { class: "bar", role: "progressbar", "aria-valuenow": Math.floor(share),
+        parts.push(el("div", { class: "bar", role: "progressbar", "aria-valuenow": Math.floor(share),
           "aria-valuemin": "0", "aria-valuemax": "100" }, [fill]));
-        if (s.progress.total > 0) text.append(el("div", { class: "bar_text", text: t("share", { pct: Math.floor(share) }) }));
+        if (s.progress.total > 0) parts.push(el("div", { class: "bar_text", text: t("share", { pct: Math.floor(share) }) }));
       }
     }
-    return el("li", { "data-state": step.state }, [el("span", { class: "mark", html: MARKS[step.state] || "" }), text]);
+    return row(step.state, parts);
   }));
   $("keep_awake").hidden = !!s.end;
   $("cancel_row").hidden = !s.can_cancel || !!s.question || !!s.end;
@@ -329,9 +336,7 @@ function renderEnd(s) {
   $("end_text").replaceChildren(...withCode(pick(s.end.text), s.end.code));
   $("end_more").replaceChildren(...(s.end.more || []).map((line) => el("p", { text: pick(line) })));
   $("end_link").hidden = !s.end.link;
-  if (s.end.link) {
-    $("end_link").replaceChildren(el("a", { class: "button primary", href: s.end.link, target: "_blank", rel: "noopener", text: t("open_app") }));
-  }
+  if (s.end.link) $("end_link").replaceChildren(openApp(s.end.link));
   $("end_keep").hidden = !s.end.keep;
 }
 

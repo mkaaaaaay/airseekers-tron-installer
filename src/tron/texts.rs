@@ -84,13 +84,6 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
          MowBite OS use the backup folder it was installed with.",
     ),
     (
-        "tron.runs_mowbite",
-        "Auf dieser Tron ist schon MowBite OS. Zum Neuschreiben „MowBite OS reparieren“ wählen, zum Zurückgehen \
-         „Original-System zurückschreiben“, beides mit dem Sicherungsordner, mit dem es installiert wurde.",
-        "This Tron already has MowBite OS. To write it again choose \"Repair MowBite OS\", to go back \"Write the \
-         original system back\", both with the backup folder it was installed with.",
-    ),
-    (
         "tron.part_link",
         "Ein benötigter Teil des Herstellers enthält einen Verweis nach außerhalb. So kann er nicht übernommen werden.",
         "A required vendor part holds a link to outside. It cannot be taken over like this.",
@@ -248,28 +241,31 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.before_install",
         "Vorher: Hersteller-Software 1.3.32 oder 1.3.33 auf der Tron (der Installer prüft das), Akku mindestens halb \
-         voll, etwa 28 GB frei im Sicherungsordner (auf einem Laufwerk mit exFAT 42 GB). Mit der Sicherung kommt das \
-         Original-System jederzeit zurück. Bricht etwas ab, den Installer mit demselben Ordner neu starten.",
+         voll, etwa {need} GB frei im Sicherungsordner (auf einem Laufwerk mit exFAT {need_full} GB). Mit der \
+         Sicherung kommt das Original-System jederzeit zurück. Bricht etwas ab, den Installer mit demselben Ordner neu \
+         starten.",
         "Before you start: vendor software 1.3.32 or 1.3.33 on the Tron (the installer checks this), battery at least \
-         half full, about 28 GB free in the backup folder (42 GB on a drive with exFAT). The backup brings the \
-         original system back at any time. Should something break off, start the installer again with the same folder.",
+         half full, about {need} GB free in the backup folder ({need_full} GB on a drive with exFAT). The backup \
+         brings the original system back at any time. Should something break off, start the installer again with the \
+         same folder.",
     ),
     (
         "tron.before_check",
-        "Vorher: Akku mindestens halb voll, etwa 25 GB frei im Sicherungsordner. Am Ende kannst du gleich \
+        "Vorher: Akku mindestens halb voll, etwa {need} GB frei im Sicherungsordner. Am Ende kannst du gleich \
          installieren. Später geht es mit derselben Sicherung nur weiter, wenn die Tron dazwischen nicht startet.",
-        "Before you start: battery at least half full, about 25 GB free in the backup folder. At the end you can \
+        "Before you start: battery at least half full, about {need} GB free in the backup folder. At the end you can \
          install right away. Later it goes on from the same backup only if the Tron does not start in between.",
     ),
     (
         "tron.before_repair",
         "Vorher: den Sicherungsordner wählen, mit dem MowBite OS installiert wurde (der Installer prüft, ob er passt), \
-         Akku mindestens halb voll, etwa 3 GB frei (auf einem Laufwerk mit exFAT 17 GB). Karte, Station, Zeitplan und \
-         Einstellungen bleiben. Danach in der App noch einmal einstellen: Hardware einschalten, weitere WLANs, SSH und \
-         automatische Updates.",
+         Akku mindestens halb voll, etwa {need} GB frei (auf einem Laufwerk mit exFAT {need_full} GB). Karte, Station, \
+         Zeitplan und Einstellungen bleiben. Danach in der App noch einmal einstellen: Hardware einschalten, weitere \
+         WLANs, SSH und automatische Updates.",
         "Before you start: choose the backup folder MowBite OS was installed with (the installer checks that it fits), \
-         battery at least half full, about 3 GB free (17 GB on a drive with exFAT). Map, dock, schedule and settings \
-         stay. Set again in the app afterwards: hardware on, further Wi-Fi networks, SSH and automatic updates.",
+         battery at least half full, about {need} GB free ({need_full} GB on a drive with exFAT). Map, dock, schedule \
+         and settings stay. Set again in the app afterwards: hardware on, further Wi-Fi networks, SSH and automatic \
+         updates.",
     ),
     (
         "tron.before_back",
@@ -302,13 +298,6 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
          as the first time (hold the button while switching on).",
     ),
     (
-        "tron.after_repair",
-        "Karte, Station, Zeitplan und Einstellungen sind noch da. In der App noch einmal einstellen: die Hardware \
-         einschalten, dazu weitere WLANs, SSH und automatische Updates, wenn du sie hattest.",
-        "Map, dock, schedule and settings are still there. Set again in the app: switch the hardware on, and further \
-         Wi-Fi networks, SSH and automatic updates if you had them.",
-    ),
-    (
         "tron.after",
         "Zum Schluss: das USB-Kabel abziehen, die Kamera-Einheit wieder aufsetzen und festschrauben, damit die Tron \
          dicht bleibt, und die Tron auf ihre Ladestation stellen.",
@@ -326,10 +315,11 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "tron.backup",
-        "Der Installer sichert den ganzen Speicher der Tron, die Bereiche zum Starten und den Systembereich doppelt. Das dauert etwa 30 bis \
-         55 Minuten; die Tron bleibt dabei angeschlossen und eingeschaltet. Auf die Tron wird nichts geschrieben.",
-        "The installer saves the whole flash of the Tron, the areas it starts from and its system area twice. This takes about 30 to 55 \
-         minutes; the Tron stays connected and switched on. Nothing is written to the Tron.",
+        "Der Installer sichert den ganzen Speicher der Tron, die Bereiche zum Starten und den Systembereich doppelt. \
+         Das dauert etwa 30 bis 55 Minuten; die Tron bleibt dabei angeschlossen und eingeschaltet. Auf die Tron wird \
+         nichts geschrieben.",
+        "The installer saves the whole flash of the Tron, the areas it starts from and its system area twice. This \
+         takes about 30 to 55 minutes; the Tron stays connected and switched on. Nothing is written to the Tron.",
     ),
     (
         "tron.check_system",
@@ -424,6 +414,11 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::needs;
+    use crate::run::Goal;
+    use crate::space::fill;
+    use crate::testing;
+    use crate::tron::module::{SPACE, before};
 
     const SOURCES: &[&str] = &[
         include_str!("back.rs"),
@@ -446,26 +441,17 @@ mod tests {
 
     #[test]
     fn every_code_has_a_text_and_every_text_a_code() {
-        let mut used: Vec<&str> = SOURCES
-            .iter()
-            .flat_map(|s| s.split('"').skip(1).step_by(2))
-            .filter(|s| {
-                s.strip_prefix("tron.").is_some_and(|r| {
-                    !r.is_empty() && r.chars().all(|c| c.is_ascii_lowercase() || c == '_')
-                })
-            })
-            .collect();
-        used.sort();
-        used.dedup();
-        let mut have: Vec<&str> = TEXTS.iter().map(|t| t.0).collect();
-        have.sort();
-        let n = have.len();
-        have.dedup();
-        assert_eq!(n, have.len(), "a key twice");
-        let missing: Vec<_> = used.iter().filter(|c| !have.contains(c)).collect();
-        assert!(missing.is_empty(), "no text for {missing:?}");
-        let unused: Vec<_> = have.iter().filter(|c| !used.contains(c)).collect();
-        assert!(unused.is_empty(), "text without code {unused:?}");
-        assert!(TEXTS.iter().all(|t| !t.1.is_empty() && !t.2.is_empty()));
+        testing::codes_match("tron.", SOURCES, TEXTS);
+    }
+
+    // With the room as the page fills it in, so its figures stand once.
+    #[test]
+    fn the_preview_of_the_page_shows_the_texts_before_a_start() {
+        let texts = Goal::ALL.map(|goal| {
+            let need = needs(goal, SPACE);
+            let (_, de, en) = TEXTS.iter().find(|t| t.0 == before(goal)).unwrap();
+            (fill(de, need), fill(en, need))
+        });
+        assert_eq!(testing::preview("const BEFORE", "const IDS"), texts);
     }
 }

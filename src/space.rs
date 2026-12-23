@@ -202,6 +202,13 @@ fn gb(bytes: u64) -> u64 {
     (bytes + 500_000_000) / 1_000_000_000
 }
 
+/// A text with the room a goal needs in it: {need}, and {need_full} where every byte of the files takes room.
+pub fn fill(text: &str, need: Space) -> String {
+    let all = |work: u64| gb(need.backup_bytes + work).to_string();
+    text.replace("{need}", &all(need.work_bytes))
+        .replace("{need_full}", &all(need.work_full_bytes))
+}
+
 /// Code of the text for what keeps the files of a run off this room.
 fn lacks(room: &Room, files: Files) -> Option<&'static str> {
     if room.need == 0 {

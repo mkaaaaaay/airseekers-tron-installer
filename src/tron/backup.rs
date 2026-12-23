@@ -253,7 +253,7 @@ async fn save<D: Disk>(
         store.go_on(&name, len, kept.file)?
     };
     let from = (kept.frames.len() * FRAME) as u64 / SECTOR;
-    let mut packed = FrameWriter::after(ToFile(file), kept.frames);
+    let mut packed = FrameWriter::new(ToFile(file), kept.frames);
     let sum = read_from(disk, area, from, kept.raw.clone(), meter, &mut |b| {
         packed.write_all(b)
     })
@@ -332,7 +332,7 @@ mod tests {
     use super::*;
     use crate::disk::{Fault, FileDisk};
     use crate::store::SUMS;
-    use std::cell::Cell;
+    use crate::testing::{Bars, Quiet};
     use std::path::Path;
 
     fn part(name: &str, first: u64, last: u64) -> Part {
@@ -386,12 +386,11 @@ mod tests {
         assert!(areas(&[part("../x", 10, 20)], 512).is_err());
     }
 
-    struct Bytes(Cell<(u64, u64)>);
-    impl Progress for Bytes {
-        fn step(&self, _: &'static str) {}
-        fn bytes(&self, done: u64, total: u64) {
-            self.0.set((done, total));
-        }
+    const BAR: &str = "tron.backup";
+    fn bar() -> Bars {
+        let bars = Bars::default();
+        bars.step(BAR);
+        bars
     }
 
     fn flash(sectors: u64) -> tempfile::NamedTempFile {
@@ -407,7 +406,7 @@ mod tests {
         let mut disk = FileDisk::open(f.path(), vec![]).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
-        let p = Bytes(Cell::new((0, 0)));
+        let p = bar();
         let files = backup(&mut disk, &table(), &mut store, &Cancel::default(), &p)
             .await
             .unwrap();
@@ -424,13 +423,8 @@ mod tests {
         for (name, _) in &files {
             store.verify(name, &mut |_| Ok(())).unwrap();
         }
-        assert_eq!(
-            p.0.get(),
-            (
-                2 * 512 * 512 + (16 + 16 + 64 + 172) * 512,
-                2 * 512 * 512 + (16 + 16 + 64 + 172) * 512
-            )
-        );
+        let all = 2 * 512 * 512 + (16 + 16 + 64 + 172) * 512;
+        assert_eq!(p.last(BAR), Some((all, all)));
     }
 
     #[tokio::test]
@@ -438,7 +432,7 @@ mod tests {
         let f = flash(512);
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
-        let p = Bytes(Cell::new((0, 0)));
+        let p = bar();
         // Reads: flash-start, again, uboot, again, then the gap fails.
         let mut disk = FileDisk::open(f.path(), vec![Fault::FailAt(4)]).unwrap();
         assert!(
@@ -455,7 +449,7 @@ mod tests {
         backup(&mut disk, &table(), &mut store, &Cancel::default(), &p)
             .await
             .unwrap();
-        let (done, total) = p.0.get();
+        let (done, total) = p.last(BAR).unwrap();
         assert_eq!(done, total);
         let after = std::fs::metadata(store.path("uboot.img.zst").unwrap())
             .unwrap()
@@ -495,13 +489,12 @@ mod tests {
         let f = flash(512);
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
-        let p = Bytes(Cell::new((0, 0)));
         let mut disk = FlipOnce {
             disk: FileDisk::open(f.path(), vec![]).unwrap(),
             sector: 200,
             seen: 0,
         };
-        let err = backup(&mut disk, &table(), &mut store, &Cancel::default(), &p)
+        let err = backup(&mut disk, &table(), &mut store, &Cancel::default(), &Quiet)
             .await
             .unwrap_err();
         assert!(
@@ -565,9 +558,10 @@ mod tests {
         table: &[Part],
         store: &mut Store,
     ) -> Result<Vec<(String, String)>> {
-        let p = Bytes(Cell::new((0, 0)));
+        let p = bar();
         let files = backup(disk, table, store, &Cancel::default(), &p).await?;
-        assert_eq!(p.0.get().0, p.0.get().1);
+        let (done, total) = p.last(BAR).unwrap();
+        assert_eq!(done, total);
         Ok(files)
     }
 
@@ -708,8 +702,7 @@ mod tests {
         let mut store = Store::open(dir.path()).unwrap();
         let cancel = Cancel::default();
         cancel.set();
-        let p = Bytes(Cell::new((0, 0)));
-        let err = backup(&mut disk, &table(), &mut store, &cancel, &p)
+        let err = backup(&mut disk, &table(), &mut store, &cancel, &Quiet)
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "cancelled");

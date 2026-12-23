@@ -1,5 +1,8 @@
 //! The Airseekers Tron: rootfs only, over USB in maskrom mode with the loader in RAM.
 
+/// Its name in the release files, in its tables and on the mower itself.
+pub const ID: &str = "tron";
+
 pub mod back;
 pub mod backup;
 pub mod checks;

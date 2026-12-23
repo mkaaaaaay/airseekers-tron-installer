@@ -29,12 +29,8 @@ pub struct FrameWriter<W: Write> {
 }
 
 impl<W: Write> FrameWriter<W> {
-    pub fn new(out: W) -> Self {
-        Self::after(out, Vec::new())
-    }
-
     /// Goes on behind the frames of these sizes, which `out` holds already.
-    pub fn after(out: W, sizes: Vec<Sizes>) -> Self {
+    pub fn new(out: W, sizes: Vec<Sizes>) -> Self {
         FrameWriter {
             out,
             filling: Vec::with_capacity(FRAME),
@@ -280,7 +276,7 @@ mod tests {
 
     fn packed(data: &[u8]) -> tempfile::NamedTempFile {
         let f = tempfile::NamedTempFile::new().unwrap();
-        let mut w = FrameWriter::new(f.reopen().unwrap());
+        let mut w = FrameWriter::new(f.reopen().unwrap(), Vec::new());
         // Uneven pieces, as read calls never line up with frames.
         for piece in data.chunks(1_000_003) {
             w.write_all(piece).unwrap();

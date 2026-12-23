@@ -392,7 +392,7 @@ impl<P: Port> Mower for Tron<P> {
     type Device = TronDisk<P::Disk>;
 
     fn id(&self) -> &'static str {
-        "tron"
+        super::ID
     }
 
     fn guide(&self) -> Guide {
@@ -414,11 +414,10 @@ impl<P: Port> Mower for Tron<P> {
         before(goal)
     }
 
-    fn after(&self, goal: Goal) -> &'static [&'static str] {
+    fn after(&self, goal: Goal) -> &'static str {
         match goal {
-            Goal::Install | Goal::Back => &["tron.after"],
-            Goal::Check => &["tron.after_check"],
-            Goal::Repair => &["tron.after_repair", "tron.after"],
+            Goal::Install | Goal::Repair | Goal::Back => "tron.after",
+            Goal::Check => "tron.after_check",
         }
     }
 
@@ -496,13 +495,9 @@ impl<P: Port> Mower for Tron<P> {
         ))
     }
 
-    async fn before_backup(&self, dev: &mut Self::Device) -> Result<Option<Finding>> {
+    async fn runs_mowbite(&self, dev: &mut Self::Device) -> Result<bool> {
         let table = read_table(&mut dev.disk).await?;
-        let ours = holds_mowbite(&mut dev.disk, &table).await?;
-        Ok(ours.then(|| Finding::Stop {
-            code: "tron.runs_mowbite".into(),
-            details: String::new(),
-        }))
+        holds_mowbite(&mut dev.disk, &table).await
     }
 
     async fn backup(&self, dev: &mut Self::Device, ctx: &mut Ctx<'_>) -> Result<Backup> {
@@ -882,7 +877,7 @@ mod tests {
     use super::*;
     use crate::run::{Driver, Goal, Next, Step};
     use crate::secret::Secret;
-    use crate::testing::{Quiet, World};
+    use crate::testing::World;
     use crate::tron::fit::tests::{KERNEL, boot_partition};
     use crate::tron::gpt::tests::{ROOTFS_UUID, image as gpt_start};
     use crate::tron::port::FilePort;
@@ -1114,17 +1109,13 @@ mod tests {
         assert_eq!(error.unwrap_err().to_string(), "cancelled");
 
         let cancel = Cancel::default();
+        let (c, base, inputs) = w.split();
         let mut c = Ctx {
-            store: &mut w.store,
-            work: &w.work,
-            tables: &w.tables,
             progress: &CancelIn(&cancel, &["tron.prepare"], Default::default()),
             cancel: &cancel,
-            log: &Quiet,
-            written: Written::Nothing,
-            taken: &[],
+            ..c
         };
-        let error = tron.prepare(&b, &w.base, &w.inputs, &mut c).await;
+        let error = tron.prepare(&b, base, inputs, &mut c).await;
         assert_eq!(error.unwrap_err().to_string(), "cancelled");
         // It would hold the Wi-Fi key.
         assert!(!w.work.path.join("mowbite-rootfs.img").exists());
@@ -1239,7 +1230,7 @@ mod tests {
             let tron = file_tron(&path);
             let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
             let next = w.until_asked(&mut d).await.unwrap();
-            let runs = |f: &[Finding]| matches!(f, [Finding::Stop { code, .. }] if code == "tron.runs_mowbite");
+            let runs = |f: &[Finding]| matches!(f, [Finding::Stop { code, .. }] if code == "frame.runs_mowbite");
             assert!(matches!(&next, Next::Stopped(f) if runs(f)), "{next:?}");
             assert!(d.run.backup.is_none());
         }
@@ -1376,17 +1367,9 @@ mod tests {
         let found = tron.detect().await.unwrap().unwrap();
         let (dev, _) = tron.open(&found, &mut ctx(&mut w)).await.unwrap();
         let b = d.run.backup.clone().unwrap();
-        let mut c = Ctx {
-            store: &mut w.store,
-            work: &w.work,
-            tables: &w.tables,
-            progress: &Quiet,
-            cancel: &w.cancel,
-            log: &Quiet,
-            written: Written::System,
-            taken: &[],
-        };
-        tron.write_kernel(dev, &b, &w.inputs, &mut c).await.unwrap();
+        let (mut c, _, inputs) = w.split();
+        c.written = Written::System;
+        tron.write_kernel(dev, &b, inputs, &mut c).await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), now);
 
         // Back writes rootfs, boot and recovery of the backup: the flash is as before.
@@ -1579,17 +1562,14 @@ mod tests {
         let (dev, _) = tron.open(&found, &mut ctx(&mut w)).await.unwrap();
         let cancel = Cancel::default();
         let taken = [KERNEL_OFFER.to_string()];
+        let (c, base, inputs) = w.split();
         let mut c = Ctx {
-            store: &mut w.store,
-            work: &w.work,
-            tables: &w.tables,
             progress: &CancelIn(&cancel, WRITES, Default::default()),
             cancel: &cancel,
-            log: &Quiet,
-            written: Written::Nothing,
             taken: &taken,
+            ..c
         };
-        let plan = tron.prepare(&b, &w.base, &w.inputs, &mut c).await.unwrap();
+        let plan = tron.prepare(&b, base, inputs, &mut c).await.unwrap();
         assert_eq!(plan.also.len(), 1);
         tron.write(dev, &b, &plan, &mut c).await.unwrap();
         let now = std::fs::read(&path).unwrap();
@@ -1628,14 +1608,10 @@ mod tests {
         let (dev, _) = tron.open(&found, &mut ctx(&mut w)).await.unwrap();
         let cancel = Cancel::default();
         let mut c = Ctx {
-            store: &mut w.store,
-            work: &w.work,
-            tables: &w.tables,
             progress: &CancelIn(&cancel, WRITES, Default::default()),
             cancel: &cancel,
-            log: &Quiet,
             written: Written::System,
-            taken: &[],
+            ..ctx(&mut w)
         };
         tron.back(dev, &b, &mut c).await.unwrap();
         assert!(std::fs::read(&path).unwrap() == before, "back is not whole");
@@ -1660,17 +1636,9 @@ mod tests {
             tron.port.started.set(false);
             let found = tron.detect().await.unwrap().unwrap();
             let (dev, _) = tron.open(&found, &mut ctx(w)).await.unwrap();
-            let mut c = Ctx {
-                store: &mut w.store,
-                work: &w.work,
-                tables: &w.tables,
-                progress: &Quiet,
-                cancel: &w.cancel,
-                log: &Quiet,
-                written: Written::System,
-                taken: &[],
-            };
-            tron.write_kernel(dev, &b, &w.inputs, &mut c).await
+            let (mut c, _, inputs) = w.split();
+            c.written = Written::System;
+            tron.write_kernel(dev, &b, inputs, &mut c).await
         };
 
         // boot neither the vendor kernel nor part of ours: back, not "nothing written".
@@ -1788,16 +1756,7 @@ mod tests {
     }
 
     fn ctx(w: &mut World) -> Ctx<'_> {
-        Ctx {
-            store: &mut w.store,
-            work: &w.work,
-            tables: &w.tables,
-            progress: &Quiet,
-            cancel: &w.cancel,
-            log: &Quiet,
-            written: Written::Nothing,
-            taken: &[],
-        }
+        w.split().0
     }
 
     fn file_tron(path: &Path) -> Tron<FilePort> {
