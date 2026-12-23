@@ -799,6 +799,12 @@ const FRAME: &[(&str, &str, &str)] = &[
          {sheet}.",
     ),
     (
+        "frame.newer_installer",
+        "Es gibt einen neueren Installer: Version {version}, dieser hier ist {own}. Am besten den neuen laden und mit \
+         ihm weitermachen.",
+        "There is a newer installer: version {version}, this one is {own}. Best download the new one and go on with it.",
+    ),
+    (
         "frame.page",
         "Der Installer läuft im Browser: {url} . Dieses Fenster offen lassen, es zeigt dasselbe Protokoll.",
         "The installer runs in the browser: {url} . Keep this window open, it shows the same log.",

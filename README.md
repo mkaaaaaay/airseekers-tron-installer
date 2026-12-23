@@ -139,7 +139,8 @@ backup.
 </details>
 
 The installer downloads the release files into `<backup folder>/release`. To use files you already have, give their
-folder after the backup folder in text mode.
+folder after the backup folder in text mode. At its start it also asks GitHub for its own newest version and tells you
+when there is a newer one, unless you give it the files.
 
 On Windows the installer sets up the WinUSB driver once, if the Tron has none yet. Windows shows a prompt for
 permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig does.

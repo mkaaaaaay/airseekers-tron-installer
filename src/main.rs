@@ -67,6 +67,11 @@ async fn text_mode(list: &[String]) -> Result<bool> {
         word("frame.store_foreign")
     );
     cli::check_folder(&args, SPACE)?;
+    if args.download
+        && let Some(note) = newer_installer()
+    {
+        println!("{}\n{}", note.text, fetch::INSTALLER);
+    }
     let signers = Signers::builtin();
     let (tron, tables) = tron(&args, &signers, &Bar::new(TEXTS))?;
     cli::run(&tron, &args, &signers, &tables).await
@@ -92,6 +97,20 @@ fn open_browser(url: &str) {
     if opened.is_err() {
         println!("{}", word("frame.page").replace("{url}", url));
     }
+}
+
+/// Tells of a newer installer; a hint only, so without an answer from GitHub nothing is said.
+fn newer_installer() -> Option<Note> {
+    let version = fetch::Https::new().newer_installer()?;
+    let text = word("frame.newer_installer")
+        .replace("{version}", &version)
+        .replace("{own}", env!("CARGO_PKG_VERSION"));
+    Some(Note {
+        tone: "warn",
+        text,
+        link: Some(fetch::INSTALLER.to_owned()),
+        ..Note::default()
+    })
 }
 
 /// What the page sent to start: the goal and the backup folder, for install the Wi-Fi.
@@ -134,10 +153,7 @@ async fn page_run(shared: &Arc<Shared>, params: &Value) -> Result<bool, Note> {
     let refused = |text: String| Note {
         tone: "bad",
         text,
-        code: None,
-        link: None,
-        keep: false,
-        more: Vec::new(),
+        ..Note::default()
     };
     let (args, wifi) = start_args(params).map_err(|code| refused(word(code).to_owned()))?;
     // Before the download: a typo in the key costs no wait.
@@ -215,6 +231,11 @@ async fn page_mode() -> Result<bool> {
         v.store = default_store().display().to_string();
         v.wifi_now = wifi_now;
         v.space = SPACE;
+    });
+    let page = shared.clone();
+    std::thread::spawn(move || {
+        let note = newer_installer();
+        page.update(|v| v.newer = note);
     });
     let url = server.url();
     println!("{}", word("frame.page").replace("{url}", &url));

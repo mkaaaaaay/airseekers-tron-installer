@@ -25,11 +25,14 @@ const LOG = [
 ];
 const ERROR_LOG = [...LOG, { at: "00:31:17", text: "error: USB transfer timed out (sector 6291456)", bad: true }];
 const base = { view: "run", goal: "install", log: LOG, log_next: 3, question: null, guide: null, setup_wifi: null, end: null, detail: null, progress: null };
+const start = { view: "start", before: BEFORE, store: "C:\\Users\\du\\Documents\\MowBite-Sicherung", steps: [], log: [], question: null, end: null };
 
 const STATES = {
-  "Start": { view: "start", before: BEFORE, store: "C:\\Users\\du\\Documents\\MowBite-Sicherung", wifi_now: "Heim", steps: [], log: [], question: null, end: null },
-  "Start: Auswahl offen": { view: "start", before: BEFORE, store: "C:\\Users\\du\\Documents\\MowBite-Sicherung", picking: true, steps: [], log: [], question: null, end: null },
-  "Start: Fehler": { view: "start", before: BEFORE, store: "C:\\Users\\du\\Documents\\MowBite-Sicherung", steps: [], log: [], question: null, end: null,
+  "Start": { ...start, wifi_now: "Heim" },
+  "Start: Auswahl offen": { ...start, picking: true },
+  "Start: neuer Installer": { ...start,
+    newer: { text: { de: "Es gibt einen neueren Installer: Version 0.4.0, dieser hier ist 0.3.5. Am besten den neuen laden und mit ihm weitermachen.", en: "There is a newer installer: version 0.4.0, this one is 0.3.5. Best download the new one and go on with it." }, link: "https://github.com/mkaaaaaay/airseekers-tron-installer/releases/latest" } },
+  "Start: Fehler": { ...start,
     start_error: { text: { de: "Im Sicherungsordner sind nur 12 GB frei, gebraucht werden etwa 41 GB.", en: "The backup folder has only 12 GB free, about 41 GB are needed." }, code: "space.low" } },
   "Verbinden": { ...base, steps: steps(0), detail: { de: "Wartet auf die Tron im USB-Modus.", en: "Waiting for the Tron in USB mode." },
     guide: [

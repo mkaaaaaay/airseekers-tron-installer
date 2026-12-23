@@ -320,6 +320,11 @@ p {
   color: var(--soft-good);
 }
 
+.note a {
+  color: inherit;
+  font-weight: 600;
+}
+
 .note ul {
   margin: 0 0 6px;
   padding-left: 18px;

@@ -20,6 +20,7 @@ const T = {
   go_check: ["Sichern und prüfen", "Back up and check"],
   go_back: ["Sicherung zurückschreiben", "Write the backup back"],
   go_choose: ["Erst ein Ziel wählen", "Choose a goal first"],
+  newer_link: ["Zum neuen Installer", "Get the new installer"],
   store: ["Sicherungsordner", "Backup folder"],
   store_pick: ["Auswählen…", "Choose…"],
   store_picking: ["Das Auswahlfenster ist offen, vielleicht hinter dem Browser.",
@@ -125,6 +126,9 @@ function withCode(text, code) {
 function renderStart(s) {
   $("start").hidden = s.view !== "start";
   if (s.view !== "start") return;
+  $("newer").hidden = !s.newer;
+  $("newer_text").textContent = pick(s.newer?.text);
+  $("newer_link").href = s.newer?.link || "";
   const before = goal && s.before?.[goal];
   $("before").textContent = pick(before);
   $("before").hidden = !before;

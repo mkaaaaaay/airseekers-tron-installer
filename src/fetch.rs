@@ -6,6 +6,7 @@
 use crate::mower::{Channel, Progress, Tables};
 use crate::release;
 use crate::sign::{Signers, signature};
+use crate::tron::identity::firmware_number;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
@@ -14,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const RELEASES: &str = "https://github.com/mkaaaaaay/mowbite-releases/releases/download/";
+/// Where the newest installer is: GitHub leads from here to the page of its release.
+pub const INSTALLER: &str =
+    "https://github.com/mkaaaaaay/airseekers-tron-installer/releases/latest";
 /// The release the index lies in, and its name there and in the release folder.
 const INDEX_RELEASE: &str = "index";
 pub const INDEX: &str = "index.json";
@@ -24,6 +28,8 @@ const MAX_SIDECAR: u64 = 1 << 20;
 const MAX_LOADER: u64 = 4 << 20;
 const MAX_BUNDLE: u64 = 512 << 20;
 const MAX_IMAGE: u64 = 4 << 30;
+/// How long the question for a newer installer may take; the text mode waits for it.
+const ANSWER: Duration = Duration::from_secs(5);
 
 /// Where the files come from: a path below RELEASES, at most max bytes into out.
 pub trait Source {
@@ -48,6 +54,21 @@ impl Https {
             agent: config.into(),
         }
     }
+
+    /// The version of the newest installer when it is newer than this one; None also without an answer.
+    pub fn newer_installer(&self) -> Option<String> {
+        let request = self.agent.get(INSTALLER).config();
+        let request = request.max_redirects(0).timeout_global(Some(ANSWER));
+        let answer = request.build().call().ok()?;
+        let page = answer.headers().get("location")?.to_str().ok()?;
+        newer(page, env!("CARGO_PKG_VERSION"))
+    }
+}
+
+/// The version of the release at page when it is newer than own.
+fn newer(page: &str, own: &str) -> Option<String> {
+    let (_, version) = page.rsplit_once("/releases/tag/v")?;
+    (firmware_number(version)? > firmware_number(own)?).then(|| version.to_owned())
 }
 
 impl Default for Https {
@@ -811,6 +832,31 @@ mod tests {
         let error = fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap_err();
         assert!(format!("{error:#}").contains("no app a1"), "{error:#}");
         assert!(fetch(&r.files, &r.signers, "nx60i", dir.path(), &NoProgress).is_err());
+    }
+
+    #[test]
+    fn only_a_higher_version_is_a_newer_installer() {
+        let page = |tag: &str| {
+            format!("https://github.com/mkaaaaaay/airseekers-tron-installer/releases/tag/{tag}")
+        };
+        for version in ["0.3.10", "0.4.0", "1.0.0"] {
+            let found = newer(&page(&format!("v{version}")), "0.3.9");
+            assert_eq!(found.as_deref(), Some(version));
+        }
+        for tag in [
+            "v0.3.9",
+            "v0.3.8",
+            "v0.2.10",
+            "v+1.0.0",
+            "v1.0.0-rc1",
+            "v",
+            "1.0.0",
+        ] {
+            assert_eq!(newer(&page(tag), "0.3.9"), None, "{tag}");
+        }
+        assert_eq!(newer("https://github.com/login", "0.3.9"), None);
+        // The version of this build is one that can be compared.
+        assert!(newer(&page("v9999.0.0"), env!("CARGO_PKG_VERSION")).is_some());
     }
 
     #[test]

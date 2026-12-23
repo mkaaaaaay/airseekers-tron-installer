@@ -66,13 +66,13 @@ const FILES: &[(&str, &str, &[u8])] = &[
 /// Texts come in the language of the installer (text::word); the page shows them as they are.
 type Text = String;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Note {
     pub tone: &'static str,
     pub text: Text,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    /// The address of the app on the mower.
+    /// The app on the mower, or the page of a newer installer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
     /// Remind to keep the backup folder.
@@ -172,6 +172,8 @@ pub struct View {
     pub picking: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picked: Option<Picked>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newer: Option<Note>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_error: Option<Note>,
     pub steps: Vec<StepState>,
