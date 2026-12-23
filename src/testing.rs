@@ -210,8 +210,7 @@ impl World {
                 device_name: "mowbite-ab12".into(),
                 setup_wifi_key: Secret::new("x".into()),
                 install_id: Secret::new("0123456789abcdef0123456789abcdef".into()),
-                bundles: vec![],
-                kernel: None,
+                ..Inputs::none()
             },
         }
     }

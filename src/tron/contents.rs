@@ -158,7 +158,7 @@ mod tests {
                 path: bundle,
                 sha256: String::new(),
             }],
-            kernel: None,
+            ..Inputs::none()
         }
     }
 

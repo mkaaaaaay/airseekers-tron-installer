@@ -942,20 +942,27 @@ mod tests {
     }
 
     /// Byte range of rootfs in the small flash.
-    fn rootfs_range() -> std::ops::Range<usize> {
-        let mut boot = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
-        boot = boot.div_ceil(SECTOR);
-        let (_, a, b) = layout(boot)[5];
+    /// Where the partition lies in the flash file.
+    fn range(partition: &str) -> std::ops::Range<usize> {
+        let boot = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
+        let parts = layout(boot.div_ceil(SECTOR));
+        let (_, a, b) = parts.iter().find(|p| p.0 == partition).unwrap();
         (a * SECTOR) as usize..((b + 1) * SECTOR) as usize
+    }
+
+    /// The Tron of flash() with its tables, a base system and a setup key in w; the flash file.
+    fn small_tron(w: &mut World) -> PathBuf {
+        let (path, section) = flash(w.dir.path());
+        w.tables = Tables { raw: section };
+        w.base = base(w.dir.path());
+        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        path
     }
 
     #[tokio::test]
     async fn install_and_back_on_a_small_tron() {
         let mut w = world();
-        let (path, section) = flash(w.dir.path());
-        w.tables = Tables { raw: section };
-        w.base = base(w.dir.path());
-        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let path = small_tron(&mut w);
         let before = std::fs::read(&path).unwrap();
 
         let tron = Tron {
@@ -968,7 +975,7 @@ mod tests {
         let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
         let after = std::fs::read(&path).unwrap();
-        let r = rootfs_range();
+        let r = range("rootfs");
         assert!(after[r.clone()] != before[r.clone()], "rootfs unchanged");
         assert!(
             after[..r.start] == before[..r.start],
@@ -1000,11 +1007,11 @@ mod tests {
 
     /// A kernel package with `itb` for the flash `disk`, still with the vendor kernel in boot.
     fn kernel_package(dir: &Path, disk: &[u8], uboot: Option<&str>, itb: &[u8]) -> Bundle {
-        let boot = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
-        let parts = layout(boot.div_ceil(SECTOR));
-        let range = |i: usize| (parts[i].1 * SECTOR) as usize..((parts[i].2 + 1) * SECTOR) as usize;
-        let saved_uboot = crate::store::hex(&Sha256::digest(&disk[range(0)]));
-        let fdt = fit::read_boot(&disk[range(2)]).unwrap().fdt_sha256.unwrap();
+        let saved_uboot = crate::store::hex(&Sha256::digest(&disk[range("uboot")]));
+        let fdt = fit::read_boot(&disk[range("boot")])
+            .unwrap()
+            .fdt_sha256
+            .unwrap();
         let path = crate::tron::kernel::tests::package(
             dir,
             itb,
@@ -1022,17 +1029,11 @@ mod tests {
     #[tokio::test]
     async fn the_kernel_goes_to_recovery_for_the_trial_then_to_boot_and_all_goes_back() {
         let mut w = world();
-        let (path, section) = flash(w.dir.path());
-        w.tables = Tables { raw: section };
-        w.base = base(w.dir.path());
-        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let path = small_tron(&mut w);
         let (package, itb) = kernel_for_flash(w.dir.path(), &path, None);
         w.inputs.kernel = Some(package);
         let before = std::fs::read(&path).unwrap();
-        let boot_len = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
-        let parts = layout(boot_len.div_ceil(SECTOR));
-        let range = |i: usize| (parts[i].1 * SECTOR) as usize..((parts[i].2 + 1) * SECTOR) as usize;
-        let (boot, recovery) = (range(2), range(3));
+        let (boot, recovery) = (range("boot"), range("recovery"));
 
         let tron = file_tron(&path);
         let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
@@ -1050,7 +1051,7 @@ mod tests {
         // rootfs and the start of recovery, nothing else.
         assert_eq!(&after[recovery.start..recovery.start + itb.len()], &itb[..]);
         assert_eq!(after[..recovery.start], before[..recovery.start]);
-        let r = rootfs_range();
+        let r = range("rootfs");
         assert_eq!(
             after[recovery.start + 1024..r.start],
             before[recovery.start + 1024..r.start]
@@ -1107,18 +1108,12 @@ mod tests {
     #[tokio::test]
     async fn installing_again_starts_from_the_vendor_kernel_in_boot() {
         let mut w = world();
-        let (path, section) = flash(w.dir.path());
-        w.tables = Tables { raw: section };
-        w.base = base(w.dir.path());
-        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let path = small_tron(&mut w);
         let (package, itb) = kernel_for_flash(w.dir.path(), &path, None);
         w.inputs.kernel = Some(package);
         let before = std::fs::read(&path).unwrap();
-        let boot_len = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
-        let parts = layout(boot_len.div_ceil(SECTOR));
-        let range = |i: usize| (parts[i].1 * SECTOR) as usize..((parts[i].2 + 1) * SECTOR) as usize;
-        let (boot, recovery) = (range(2), range(3));
-        let r = rootfs_range();
+        let (boot, recovery) = (range("boot"), range("recovery"));
+        let r = range("rootfs");
 
         // The kernel is taken and passes its trial: boot holds it, recovery the vendor kernel.
         let tron = file_tron(&path);
@@ -1192,10 +1187,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_trial_keeps_the_vendor_kernel_and_another_loader_gets_no_offer() {
         let mut w = world();
-        let (path, section) = flash(w.dir.path());
-        w.tables = Tables { raw: section };
-        w.base = base(w.dir.path());
-        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let path = small_tron(&mut w);
         let other = crate::store::hex(&Sha256::digest(b"another loader"));
         let (package, _) = kernel_for_flash(w.dir.path(), &path, Some(&other));
         w.inputs.kernel = Some(package);
@@ -1214,10 +1206,7 @@ mod tests {
 
         // With the loader known the offer comes; a trial that does not pass ends the run with the vendor kernel.
         let mut w = world();
-        let (path, section) = flash(w.dir.path());
-        w.tables = Tables { raw: section };
-        w.base = base(w.dir.path());
-        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let path = small_tron(&mut w);
         let (package, _) = kernel_for_flash(w.dir.path(), &path, None);
         w.inputs.kernel = Some(package);
         let before = std::fs::read(&path).unwrap();
@@ -1234,9 +1223,7 @@ mod tests {
         d.kernel_probed(false).unwrap();
         assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Done);
         assert!(d.run.kernel_kept);
-        let boot_len = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
-        let parts = layout(boot_len.div_ceil(SECTOR));
-        let boot = (parts[2].1 * SECTOR) as usize..((parts[2].2 + 1) * SECTOR) as usize;
+        let boot = range("boot");
         assert_eq!(std::fs::read(&path).unwrap()[boot.clone()], before[boot]);
     }
 
@@ -1267,10 +1254,7 @@ mod tests {
     /// A Tron with mowbite_itb() as kernel package: flash file, flash before, the kernel as it goes onto the flash,
     /// the boot and recovery ranges.
     fn kernel_world(w: &mut World) -> (PathBuf, Vec<u8>, Vec<u8>, [std::ops::Range<usize>; 2]) {
-        let (path, section) = flash(w.dir.path());
-        w.tables = Tables { raw: section };
-        w.base = base(w.dir.path());
-        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let path = small_tron(w);
         let before = std::fs::read(&path).unwrap();
         let itb = mowbite_itb();
         let dir = w.dir.path().join("kernel");
@@ -1278,10 +1262,7 @@ mod tests {
         w.inputs.kernel = Some(kernel_package(&dir, &before, None, &itb));
         let mut image = itb;
         image.resize(image.len().next_multiple_of(SECTOR as usize), 0);
-        let boot_len = boot_partition(KERNEL, BOOTARGS, false).len() as u64;
-        let parts = layout(boot_len.div_ceil(SECTOR));
-        let range = |i: usize| (parts[i].1 * SECTOR) as usize..((parts[i].2 + 1) * SECTOR) as usize;
-        (path, before, image, [range(2), range(3)])
+        (path, before, image, [range("boot"), range("recovery")])
     }
 
     /// Backed up and agreed with the kernel taken; the driver is left before the write.
@@ -1322,7 +1303,7 @@ mod tests {
             &now[recovery.start..recovery.start + image.len()],
             &image[..]
         );
-        let r = rootfs_range();
+        let r = range("rootfs");
         assert!(now[r.clone()] != before[r], "rootfs unchanged");
     }
 
@@ -1507,16 +1488,8 @@ mod tests {
 
     fn inputs(bundle: Bundle) -> Inputs {
         Inputs {
-            wifi: crate::mower::Wifi {
-                name: "Heim".into(),
-                key: Secret::new("geheim123".into()),
-                hidden: false,
-            },
-            device_name: "mowbite-ab12".into(),
-            setup_wifi_key: Secret::new("x".into()),
-            install_id: Secret::new("0123456789abcdef0123456789abcdef".into()),
             bundles: vec![bundle],
-            kernel: None,
+            ..World::new().inputs
         }
     }
 
@@ -1543,9 +1516,9 @@ mod tests {
         }
     }
 
-    fn flip_last_rootfs_byte(path: &Path) {
+    fn flip_last_byte(path: &Path, partition: &str) {
         let mut disk = std::fs::read(path).unwrap();
-        disk[rootfs_range().end - 1] ^= 1;
+        disk[range(partition).end - 1] ^= 1;
         std::fs::write(path, &disk).unwrap();
     }
 
@@ -1603,7 +1576,7 @@ mod tests {
         }
         drop(dev);
         // The Tron started its system in between.
-        flip_last_rootfs_byte(&path);
+        flip_last_byte(&path, "rootfs");
         let (mut dev, _) = tron.open(&found, &mut ctx(&mut w)).await.unwrap();
         assert_eq!(
             tron.check(&mut dev, &b, &listed, &mut ctx(&mut w))
@@ -1624,10 +1597,7 @@ mod tests {
     #[tokio::test]
     async fn the_work_image_with_the_keys_is_gone_after_the_write() {
         let mut w = world();
-        let (path, section) = flash(w.dir.path());
-        w.tables = Tables { raw: section };
-        w.base = base(w.dir.path());
-        w.inputs.setup_wifi_key = Secret::new("setup-key-1".into());
+        let path = small_tron(&mut w);
         let tron = file_tron(&path);
         let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
