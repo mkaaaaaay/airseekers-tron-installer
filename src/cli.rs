@@ -113,8 +113,8 @@ pub fn needs(goal: Goal, space: Space) -> Space {
     match goal {
         Goal::Install => space,
         Goal::Check => Space {
-            work_bytes: 0,
-            ..space
+            backup_bytes: space.backup_bytes,
+            ..Space::default()
         },
         Goal::Back => Space::default(),
     }
@@ -126,8 +126,7 @@ pub fn check_folder(args: &Args, space: Space) -> Result<()> {
     if args.goal == Goal::Back {
         return Ok(());
     }
-    let need = needs(args.goal, space);
-    crate::space::check(&args.store, need.backup_bytes, &args.work, need.work_bytes)
+    crate::space::check(&args.store, &args.work, needs(args.goal, space))
 }
 
 /// name in the release folder; the name may come from a file not yet verified, so only a plain one is taken.
@@ -454,9 +453,8 @@ impl<M: Mower> Typed for Asked<'_, M> {
     }
 
     fn for_install(&mut self, inputs: &mut Inputs) -> Result<()> {
-        // The backup is there; the check before asked for no room for the work files.
-        let work_bytes = self.mower.space_needed().work_bytes;
-        crate::space::check(&self.store, 0, self.work, work_bytes)?;
+        // The check before asked for no room for the work files.
+        crate::space::check(&self.store, self.work, self.mower.space_needed())?;
         for_install(&self.store, self.owner, self.wifi, inputs)?;
         self.mower.check_inputs(self.base, inputs)?;
         self.first.aim(

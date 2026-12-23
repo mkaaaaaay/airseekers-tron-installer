@@ -30,9 +30,10 @@ const META_MAX_BYTES: u64 = 256 << 20;
 
 /// Packed backup of a Tron: 19.5 GB measured on ours (62.6 GB flash), with room.
 const BACKUP_BYTES: u64 = 25_000_000_000;
-/// The new rootfs image (16 GiB partition), the only work file; the vendor rootfs is read from the backup. Its zero
-/// blocks stay holes, about 1 GB is written; this is the bound where the file system keeps no holes.
-const WORK_BYTES: u64 = 17_179_869_184;
+/// The new rootfs image (16 GiB partition), beside it at most a kernel; the vendor rootfs is read from the backup.
+const WORK_FULL_BYTES: u64 = 17_179_869_184;
+/// What is written of it with its zero blocks left as holes: 1.2 GB measured, with room for larger systems.
+const WORK_BYTES: u64 = 3_000_000_000;
 /// Room in the pack for the vendor parts and the small files: 25.4 MB measured on ours, with room.
 const VENDOR_ROOM: u64 = 64 << 20;
 
@@ -342,6 +343,7 @@ fn firmware(inputs: &Inputs) -> Result<checks::Firmware> {
 pub const SPACE: Space = Space {
     backup_bytes: BACKUP_BYTES,
     work_bytes: WORK_BYTES,
+    work_full_bytes: WORK_FULL_BYTES,
 };
 
 /// Code of the text the owner reads before a goal.

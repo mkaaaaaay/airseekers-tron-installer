@@ -567,9 +567,7 @@ fn answer(request: &Request, port: u16, key: &str, shared: &Shared) -> Reply {
                     let store = PathBuf::from(body["path"].as_str().unwrap_or_default().trim());
                     let need = crate::cli::needs(goal, shared.view.lock().unwrap().space);
                     let work = store.join("work");
-                    let room =
-                        crate::space::rooms(&store, need.backup_bytes, &work, need.work_bytes);
-                    return match room.as_deref() {
+                    return match crate::space::rooms(&store, &work, need).as_deref() {
                         Ok([room]) if store.is_absolute() => Reply::json(
                             serde_json::to_vec(
                                 &serde_json::json!({ "free": room.free, "need": room.need }),
@@ -1224,6 +1222,7 @@ mod tests {
         let space = crate::mower::Space {
             backup_bytes: 30,
             work_bytes: 12,
+            work_full_bytes: 12,
         };
         shared.update(|v| v.space = space);
         let dir = tempfile::tempdir().unwrap();

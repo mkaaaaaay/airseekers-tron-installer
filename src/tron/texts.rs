@@ -241,11 +241,11 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.before_install",
         "Vorher: Hersteller-Software 1.3.32 oder 1.3.33 auf der Tron (der Installer prüft das), Akku mindestens halb \
-         voll, etwa 42 GB frei im Sicherungsordner. Mit der Sicherung kommt das Original-System jederzeit zurück. \
-         Bricht etwas ab, den Installer mit demselben Ordner neu starten.",
+         voll, etwa 28 GB frei im Sicherungsordner (auf einem Laufwerk mit exFAT 42 GB). Mit der Sicherung kommt das \
+         Original-System jederzeit zurück. Bricht etwas ab, den Installer mit demselben Ordner neu starten.",
         "Before you start: vendor software 1.3.32 or 1.3.33 on the Tron (the installer checks this), battery at least \
-         half full, about 42 GB free in the backup folder. The backup brings the original system back at any time. \
-         Should something break off, start the installer again with the same folder.",
+         half full, about 28 GB free in the backup folder (42 GB on a drive with exFAT). The backup brings the \
+         original system back at any time. Should something break off, start the installer again with the same folder.",
     ),
     (
         "tron.before_check",

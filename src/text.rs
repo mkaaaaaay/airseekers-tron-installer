@@ -829,6 +829,13 @@ const FRAME: &[(&str, &str, &str)] = &[
          room, for example an external disk.",
     ),
     (
+        "frame.disk_fat32",
+        "Das Laufwerk von {folder} ist mit FAT32 formatiert und kann keine Dateien über 4 GB speichern. Bitte einen \
+         Ordner auf einem Laufwerk mit NTFS, exFAT oder ext4 wählen.",
+        "The drive of {folder} is formatted with FAT32 and cannot store files over 4 GB. Please choose a folder on a \
+         drive with NTFS, exFAT or ext4.",
+    ),
+    (
         "frame.backup_size",
         "Die Sicherung ist fertig und belegt {gb} GB.",
         "The backup is done and takes {gb} GB.",

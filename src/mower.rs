@@ -320,10 +320,14 @@ impl Inputs {
     }
 }
 
+/// The room a run needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Space {
     pub backup_bytes: u64,
+    /// The work files where the file system keeps their zero blocks as holes.
     pub work_bytes: u64,
+    /// The same files where every byte takes room.
+    pub work_full_bytes: u64,
 }
 
 /// Photo guide for opening the mower and connecting it: text keys and photo file names.

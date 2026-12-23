@@ -90,10 +90,7 @@ impl Mower for Fake {
         &[]
     }
     fn space_needed(&self) -> Space {
-        Space {
-            backup_bytes: 0,
-            work_bytes: 0,
-        }
+        Space::default()
     }
     async fn detect(&self) -> Result<Option<Found>> {
         Ok((!*self.absent.borrow()).then(|| Found {
