@@ -568,9 +568,7 @@ impl<'m, M: Mower> Driver<'m, M> {
     /// After WriteOrBack: write MowBite OS again (through Prepare, the image was removed after the read back), or
     /// the backed up system.
     pub fn choose(&mut self, back: bool) -> Result<()> {
-        if back {
-            self.run.goal = Goal::Back;
-        }
+        self.run.goal = if back { Goal::Back } else { Goal::Install };
         if back || self.run.plan.as_ref().is_some_and(|p| !p.image.exists()) {
             self.run.discard_plan();
         }
@@ -1072,6 +1070,27 @@ mod tests {
         let mut d = Driver::open(&fake, &w.root(), Goal::Back).unwrap();
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Done);
         assert_eq!((fake.ran("back"), fake.ran("write")), (1, 0));
+    }
+
+    // The way back was cut off too: the owner may still take MowBite OS.
+    #[tokio::test]
+    async fn write_again_after_an_unfinished_way_back_installs() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        *fake.fail_write.borrow_mut() = true;
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert!(w.after_yes(&mut d).await.is_err());
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
+        d.choose(true).unwrap();
+        *fake.write_error.borrow_mut() = Some(anyhow::anyhow!("the cable came off"));
+        assert!(w.after_yes(&mut d).await.is_err());
+        *fake.fail_write.borrow_mut() = false;
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
+        d.choose(false).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+        assert_eq!((fake.ran("write"), fake.ran("back")), (2, 1));
+        assert_eq!(d.run.last_written(), Written::System);
     }
 
     #[test]

@@ -836,7 +836,7 @@ impl<P: Port> Mower for Tron<P> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::run::{Driver, Goal, Next};
+    use crate::run::{Driver, Goal, Next, Step};
     use crate::secret::Secret;
     use crate::testing::{Quiet, World};
     use crate::tron::fit::tests::{KERNEL, boot_partition};
@@ -1012,6 +1012,47 @@ mod tests {
         let diff = now.iter().zip(&before).position(|(a, b)| a != b);
         assert!(now == before, "back differs at {diff:?}");
         assert_eq!(next, Next::Done);
+    }
+
+    // The Tron holds half of each system: written again it is ours as a whole, or the vendor's as a whole.
+    #[tokio::test]
+    async fn an_unfinished_way_back_ends_in_the_system_the_owner_takes() {
+        for back in [false, true] {
+            let mut w = world();
+            let path = small_tron(&mut w);
+            let before = std::fs::read(&path).unwrap();
+            let tron = file_tron(&path);
+            let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+            assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+            let mut run = d.run.clone();
+            (run.goal, run.step, run.writing) = (Goal::Back, Step::Write, true);
+            run.save(&w.root()).unwrap();
+            let mut flash = std::fs::read(&path).unwrap();
+            let r = range("rootfs");
+            let half = r.start..r.start + r.len() / 2;
+            flash[half.clone()].copy_from_slice(&before[half]);
+            std::fs::write(&path, &flash).unwrap();
+            tron.port.started.set(false);
+
+            let mut d = Driver::open(&tron, &w.root(), Goal::Install).unwrap();
+            assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
+            d.choose(back).unwrap();
+            let next = w.after_yes(&mut d).await.unwrap();
+            let now = std::fs::read(&path).unwrap();
+            if back {
+                assert_eq!(next, Next::Done);
+                assert!(now == before, "the vendor system is not whole");
+                continue;
+            }
+            assert_eq!(next, Next::Network);
+            assert!(now[..r.start] == before[..r.start] && now[r.end..] == before[r.end..]);
+            // Outside the pack the system is the base image.
+            let (new, base) = (&now[r], std::fs::read(&w.base.path).unwrap());
+            assert!(new[..1 << 19] == base[..1 << 19]);
+            assert!(new[2 << 19..3 << 19] == base[2 << 19..3 << 19]);
+            assert!(new[4 << 19..] == base[4 << 19..]);
+            assert!(new[1 << 19..].starts_with(pack::MAGIC.as_bytes()));
+        }
     }
 
     // After the way back the vendor system runs again and may be updated: an install from the old backup would lose
