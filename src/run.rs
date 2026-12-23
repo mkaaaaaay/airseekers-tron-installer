@@ -10,7 +10,7 @@ use crate::mower::{
     Backup, BaseImage, Ctx, Finding, Identity, Inputs, Mower, NothingWritten, StartSeen, WritePlan,
     Written, WrittenNotRestarted,
 };
-use crate::store::Store;
+use crate::store::{Store, recorded_in};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -153,12 +153,30 @@ impl Run {
         Ok(Some(run))
     }
 
+    /// The run kept in this backup folder, else one made from its backup.json. Refuses a folder that does not fit the
+    /// goal; a missing one is not made.
+    pub fn kept(store_root: &Path, goal: Goal) -> Result<Option<Run>> {
+        let run = match Run::load(store_root)? {
+            Some(run) => Some(run),
+            None => Run::described(store_root, goal)?,
+        };
+        match goal {
+            Goal::Check if run.as_ref().is_some_and(|run| run.writing) => {
+                bail!("frame.half_written_check")
+            }
+            Goal::Back if run.as_ref().is_none_or(|run| run.backup.is_none()) => {
+                bail!("frame.no_backup")
+            }
+            _ => Ok(run),
+        }
+    }
+
     /// A run made again from backup.json when .run.json is gone: the backup and the mower it belongs to.
     fn described(store_root: &Path, goal: Goal) -> Result<Option<Run>> {
-        let store = Store::open(store_root)?;
-        if store.recorded(BACKUP_FILE)?.is_none() {
+        if recorded_in(store_root, BACKUP_FILE)?.is_none() {
             return Ok(None);
         }
+        let store = Store::open(store_root)?;
         store.verify(BACKUP_FILE)?;
         let text = std::fs::read(store.path(BACKUP_FILE)?)?;
         let d: Described = serde_json::from_slice(&text).context(BACKUP_FILE)?;
@@ -259,15 +277,10 @@ pub struct Driver<'m, M: Mower> {
 impl<'m, M: Mower> Driver<'m, M> {
     /// The kept run of this backup folder, else one made from its backup.json, else a new one.
     pub fn open(mower: &'m M, store_root: &Path, goal: Goal) -> Result<Self> {
-        let kept = match Run::load(store_root)? {
-            Some(run) => Some(run),
-            None => Run::described(store_root, goal)?,
-        };
-        let run = match kept {
+        let run = match Run::kept(store_root, goal)? {
             Some(run) if run.mower != mower.id() => {
                 bail!("frame.other_kind: the backup is of a {}", run.mower)
             }
-            Some(run) if run.writing && goal == Goal::Check => bail!("frame.half_written_check"),
             Some(run) => run.resumed(goal),
             None => Run::new(mower.id(), goal),
         };
@@ -388,9 +401,6 @@ impl<'m, M: Mower> Driver<'m, M> {
             && (known.serial_hash != identity.serial_hash || known.table != identity.table)
         {
             bail!("frame.other_mower");
-        }
-        if self.run.goal == Goal::Back && self.run.backup.is_none() {
-            bail!("frame.no_backup");
         }
         self.run.identity = Some(identity);
         self.dev = Some(dev);
@@ -958,12 +968,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn back_needs_a_backup_of_this_mower() {
+    async fn back_needs_a_whole_backup_in_its_folder() {
         let mut w = World::new();
+        let root = w.root();
         let fake = Fake::default();
-        let mut d = Driver::open(&fake, &w.root(), Goal::Back).unwrap();
-        assert!(w.after_yes(&mut d).await.is_err());
-        assert_eq!(fake.ran("back"), 0);
+        let back = |root: &Path| Run::kept(root, Goal::Back).is_ok();
+        let missing = w.dir.path().join("missing");
+        assert!(!back(&missing) && !missing.exists());
+        assert!(Driver::open(&fake, &root, Goal::Back).is_err());
+        assert!(Run::load(&root).unwrap().is_none());
+        // A run that ended before its backup was whole.
+        Driver::open(&fake, &root, Goal::Install).unwrap();
+        assert!(!back(&root));
+        let mut d = Driver::open(&fake, &root, Goal::Check).unwrap();
+        w.after_yes(&mut d).await.unwrap();
+        assert!(back(&root));
+        std::fs::remove_file(Run::path(&root)).unwrap();
+        assert!(back(&root));
+        let described = root.join(BACKUP_FILE);
+        let text = std::fs::read_to_string(&described).unwrap();
+        std::fs::write(&described, text + "\n").unwrap();
+        assert!(!back(&root));
     }
 
     #[tokio::test]
@@ -1024,7 +1049,8 @@ mod tests {
         let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
         assert!(w.after_yes(&mut d).await.is_err());
         drop(d);
-        // Half written: whatever the goal, first write again or back.
+        // Half written: a check alone is refused, the other goals ask first: write again or back.
+        assert!(Driver::open(&fake, &w.root(), Goal::Check).is_err());
         let mut d = Driver::open(&fake, &w.root(), Goal::Back).unwrap();
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
         d.choose(true).unwrap();

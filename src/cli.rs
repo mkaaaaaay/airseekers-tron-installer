@@ -8,7 +8,7 @@ use crate::mower::{
 };
 use crate::net::Confirm;
 use crate::release;
-use crate::run::Goal;
+use crate::run::{Goal, Run};
 use crate::secret::Secret;
 use crate::sign::{Signers, signature};
 use crate::store::Store;
@@ -120,8 +120,9 @@ pub fn needs(goal: Goal, space: Space) -> Space {
     }
 }
 
-/// Room for the goal, checked before the download and again before the mower is read.
-pub fn check_space(args: &Args, space: Space) -> Result<()> {
+/// The backup folder for the goal and the room in it: checked before the download and again before the mower is read.
+pub fn check_folder(args: &Args, space: Space) -> Result<()> {
+    Run::kept(&args.store, args.goal)?;
     if args.goal == Goal::Back {
         return Ok(());
     }
@@ -364,7 +365,7 @@ pub struct Prepared {
     pub inputs: Inputs,
 }
 
-/// Opens the backup folder, checks space and the release, and takes the Wi-Fi of the owner (install only).
+/// Opens the backup folder, checks it and the release, and takes the Wi-Fi of the owner (install only).
 pub fn prepare<M: Mower>(
     mower: &M,
     args: &Args,
@@ -375,7 +376,7 @@ pub fn prepare<M: Mower>(
 ) -> Result<Prepared> {
     let store = Store::open(&args.store)?;
     crate::store::private_dir(&args.work)?;
-    check_space(args, mower.space_needed())?;
+    check_folder(args, mower.space_needed())?;
     owner.say(
         &text::word("frame.keep_backup").replace("{folder}", &args.store.display().to_string()),
     );

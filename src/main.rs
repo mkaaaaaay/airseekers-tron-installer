@@ -66,7 +66,7 @@ async fn text_mode(list: &[String]) -> Result<bool> {
         "{}",
         word("frame.store_foreign")
     );
-    cli::check_space(&args, SPACE)?;
+    cli::check_folder(&args, SPACE)?;
     let signers = Signers::builtin();
     let (tron, tables) = tron(&args, &signers, &Bar::new(TEXTS))?;
     cli::run(&tron, &args, &signers, &tables).await
@@ -145,7 +145,7 @@ async fn page_run(shared: &Arc<Shared>, params: &Value) -> Result<bool, Note> {
         check_wifi(&wifi.name, wifi.key.expose())
             .map_err(|error| refused(explain(TEXTS, &error)))?;
     }
-    cli::check_space(&args, SPACE).map_err(|error| refused(explain(TEXTS, &error)))?;
+    cli::check_folder(&args, SPACE).map_err(|error| refused(explain(TEXTS, &error)))?;
     let signers = Signers::builtin();
     let owner = PageOwner::new(shared.clone(), args.goal, TEXTS);
     let ended = |error: anyhow::Error| {
@@ -267,6 +267,28 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    // Before the download: a folder that does not fit the goal is told at the start and stays as it was.
+    #[tokio::test]
+    async fn a_folder_that_does_not_fit_the_goal_ends_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let refused = async |goal: &str, store: &Path| {
+            let params = serde_json::json!({"goal": goal, "store": store.to_str().unwrap()});
+            let shared = Arc::new(Shared::default());
+            page_run(&shared, &params).await.unwrap_err().text
+        };
+        for store in [dir.path(), &dir.path().join("missing")] {
+            assert_eq!(refused("back", store).await, word("frame.no_backup"));
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let mut run = Run::new("tron", Goal::Install);
+        run.writing = true;
+        run.save(dir.path()).unwrap();
+        let text = refused("check", dir.path()).await;
+        assert_eq!(text, word("frame.half_written_check"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn back_downloads_only_without_a_release_folder() {
