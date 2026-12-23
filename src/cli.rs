@@ -2,6 +2,7 @@
 //! files, which the installer downloads into the backup folder when none is given. Loads the release files against
 //! the built-in keys and asks the owner for the Wi-Fi.
 
+use crate::fetch::{self, Index};
 use crate::mower::{
     BaseImage, Bundle, Cancel, Inputs, Mower, Progress, Space, Tables, Wifi, WorkDir,
 };
@@ -9,7 +10,7 @@ use crate::net::Confirm;
 use crate::release;
 use crate::run::Goal;
 use crate::secret::Secret;
-use crate::sign::Signers;
+use crate::sign::{Signers, signature};
 use crate::store::Store;
 use crate::text::{self, Bar, Owner, Terminal, Typed};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -137,12 +138,6 @@ pub fn release_file(release: &Path, name: &str) -> Result<PathBuf> {
     Ok(release.join(name))
 }
 
-pub fn signature(path: &Path) -> Result<String> {
-    let mut sig = path.as_os_str().to_owned();
-    sig.push(".sig");
-    std::fs::read_to_string(&sig).with_context(|| format!("{} has no .sig", path.display()))
-}
-
 pub fn tables(release: &Path, signers: &Signers, module: &str) -> Result<Tables> {
     let path = release.join("tables.json");
     let json = std::fs::read(&path).with_context(|| path.display().to_string())?;
@@ -176,11 +171,11 @@ pub fn base(
 
 /// The base number an OS bundle needs, from its bundle.json; None when it names none.
 pub fn os_needs_base(bundle: &Path) -> Result<Option<u32>> {
-    Ok(crate::fetch::needs(bundle)?.base)
+    Ok(fetch::needs(bundle)?.base)
 }
 
-/// The bundles for the inbox, each checked against its component's key; each comes with its .sig, which the
-/// mower checks again. With the sha256 of each file as checked.
+/// The bundles for the inbox, that of the OS first, each checked against its component's key; each comes with its
+/// .sig, which the mower checks again. With the sha256 of each file as checked.
 pub fn bundles(release: &Path, signers: &Signers) -> Result<Vec<Bundle>> {
     let mut names: Vec<String> = std::fs::read_dir(release)
         .with_context(|| release.display().to_string())?
@@ -217,6 +212,24 @@ pub fn bundles(release: &Path, signers: &Signers) -> Result<Vec<Bundle>> {
         });
     }
     Ok(out)
+}
+
+/// What the release folder holds beside the base system. The index a download keeps there tells the channel of its
+/// OS; without one it stays open.
+fn loaded(release: &Path, signers: &Signers) -> Result<Inputs> {
+    let bundles = bundles(release, signers)?;
+    let index = release.join(fetch::INDEX);
+    let channel = if index.is_file() {
+        Index::read(&index, signers)?.channel_of(&bundles[0].sha256)
+    } else {
+        None
+    };
+    Ok(Inputs {
+        channel,
+        bundles,
+        kernel: kernel_package(release, signers)?,
+        ..Inputs::none()
+    })
 }
 
 /// The kernel package of the release folder, if it has one, checked against the key for kernels: no key of the
@@ -369,20 +382,13 @@ pub fn prepare<M: Mower>(
     let (base, inputs) = match args.goal {
         Goal::Install | Goal::Check => {
             let (base, base_number) = base(&args.release, signers, mower.id(), progress)?;
-            let bundles = bundles(&args.release, signers)?;
-            if let Some(os) = bundles.first()
-                && let Some(needs) = os_needs_base(&os.path)?
-            {
+            let mut inputs = loaded(&args.release, signers)?;
+            if let Some(needs) = os_needs_base(&inputs.bundles[0].path)? {
                 ensure!(
                     base_number >= needs,
                     "the OS bundle needs base system {needs}, the release folder has {base_number}"
                 );
             }
-            let mut inputs = Inputs {
-                bundles,
-                kernel: kernel_package(&args.release, signers)?,
-                ..Inputs::none()
-            };
             if args.goal == Goal::Install {
                 for_install(&args.store, owner, wifi, &mut inputs)?;
             }
@@ -707,32 +713,95 @@ mod tests {
         assert_ne!(setup(other.path()).unwrap().key.expose(), key.expose());
     }
 
+    /// data with its .sig as name in dir/release, signed by the key "k" in dir/keys. That key, None without ssh-keygen.
     #[cfg(unix)]
-    #[test]
-    fn bundles_need_one_good_signature_each() {
-        use crate::testing::signed;
-        let dir = tempfile::tempdir().unwrap();
-        let keys = dir.path().join("keys");
-        std::fs::create_dir(&keys).unwrap();
-        let release = dir.path().join("release");
+    fn put_signed(dir: &Path, name: &str, data: &[u8], namespace: &str) -> Option<String> {
+        let (public, sig) = crate::testing::signed(&dir.join("keys"), "k", data, namespace)?;
+        let release = dir.join("release");
+        std::fs::write(release.join(name), data).unwrap();
+        std::fs::write(release.join(format!("{name}.sig")), sig).unwrap();
+        Some(public)
+    }
+
+    /// dir/release with one bundle per component by put_signed(), that of the OS with `os` as bundle.json, and the
+    /// signers that take them, an index and a base system.
+    #[cfg(unix)]
+    fn signed_bundles(dir: &Path, os: &str) -> Option<(PathBuf, Signers)> {
+        let release = dir.join("release");
         std::fs::create_dir(&release).unwrap();
+        std::fs::create_dir(dir.join("keys")).unwrap();
         let mut public = String::new();
         for component in BUNDLES {
             let name = format!("mowbite-{component}-abc.tar.gz");
-            let data = format!("{component} bundle");
-            let Some((p, sig)) =
-                signed(&keys, "k", data.as_bytes(), &format!("mowbite-{component}"))
-            else {
-                return;
+            let data = match component {
+                "os" => std::fs::read(bundle_with(dir, os)).unwrap(),
+                _ => format!("{component} bundle").into_bytes(),
             };
-            public = p;
-            std::fs::write(release.join(&name), &data).unwrap();
-            std::fs::write(release.join(format!("{name}.sig")), sig).unwrap();
+            public = put_signed(dir, &name, &data, &format!("mowbite-{component}"))?;
         }
-        let signers = Signers::parse(&format!(
-            "mowbite namespaces=\"mowbite-os,mowbite-planner,mowbite-app\" {public}\n"
-        ))
-        .unwrap();
+        let names = "mowbite-os,mowbite-planner,mowbite-app,mowbite-index,mowbite-base";
+        let signers = format!("mowbite namespaces=\"{names}\" {public}\n");
+        Some((release, Signers::parse(&signers).unwrap()))
+    }
+
+    /// prepare() for a check with dir/release and base system `number`.
+    #[cfg(unix)]
+    fn prepared(dir: &Path, signers: &Signers, number: u32) -> Result<Prepared> {
+        use crate::testing::{Fake, Quiet};
+        let (release, image) = (dir.join("release"), [0u8; 8192]);
+        std::fs::write(release.join("base.img"), image).unwrap();
+        let sidecar = serde_json::json!({
+            "schema": 1, "platform": "fake", "base": number, "file": "base.img", "size": image.len(),
+            "sha256": crate::store::hex(&sha2::Sha256::digest(image)), "pack": [[4096, 4096]],
+        });
+        put_signed(
+            dir,
+            "base.json",
+            sidecar.to_string().as_bytes(),
+            "mowbite-base",
+        );
+        let args = Args {
+            goal: Goal::Check,
+            store: dir.join("backup"),
+            release,
+            download: false,
+            work: dir.join("work"),
+        };
+        let mut no_wifi = || bail!("a check asks for no Wi-Fi");
+        prepare(
+            &Fake::default(),
+            &args,
+            signers,
+            &Terminal,
+            &Quiet,
+            &mut no_wifi,
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_os_does_not_go_on_a_base_system_older_than_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = r#"{"component": "os", "base": 2}"#;
+        let Some((_, signers)) = signed_bundles(dir.path(), os) else {
+            return;
+        };
+        let found = prepared(dir.path(), &signers, 2).unwrap();
+        assert_eq!(found.inputs.bundles.len(), 6);
+        let error = prepared(dir.path(), &signers, 1).err().unwrap();
+        assert!(
+            format!("{error:#}").contains("needs base system 2"),
+            "{error:#}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundles_need_one_good_signature_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((release, signers)) = signed_bundles(dir.path(), r#"{"component": "os"}"#) else {
+            return;
+        };
         let found = bundles(&release, &signers).unwrap();
         let names: Vec<_> = found
             .iter()
@@ -751,15 +820,54 @@ mod tests {
         );
 
         // An app bundle signed as os is refused.
-        let (_, as_os) = signed(&keys, "k", b"app bundle", "mowbite-os").unwrap();
-        std::fs::write(release.join("mowbite-app-abc.tar.gz.sig"), as_os).unwrap();
+        let app = |namespace| {
+            put_signed(
+                dir.path(),
+                "mowbite-app-abc.tar.gz",
+                b"app bundle",
+                namespace,
+            )
+        };
+        app("mowbite-os");
         assert!(bundles(&release, &signers).is_err());
 
         // Two os bundles are refused.
-        let (_, sig) = signed(&keys, "k", b"app bundle", "mowbite-app").unwrap();
-        std::fs::write(release.join("mowbite-app-abc.tar.gz.sig"), sig).unwrap();
+        app("mowbite-app");
         std::fs::write(release.join("mowbite-os-def.tar.gz"), b"x").unwrap();
         assert!(bundles(&release, &signers).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_index_beside_the_bundles_tells_the_channel_of_the_os() {
+        use crate::mower::Channel;
+        let dir = tempfile::tempdir().unwrap();
+        let Some((release, signers)) = signed_bundles(dir.path(), r#"{"component": "os"}"#) else {
+            return;
+        };
+        // A folder put together by hand, or loaded by an installer that did not keep the index.
+        let found = loaded(&release, &signers).unwrap();
+        assert_eq!((found.channel, found.bundles.len()), (None, 6));
+        let os = found.bundles[0].sha256.as_str();
+        let entry = |component: &str, sha256: &str, channel: &str| {
+            serde_json::json!({"component": component, "revision": "abc", "serial": 1, "size": 1,
+                "sha256": sha256, "file": "f", "url": "r/f", "channel": channel})
+        };
+        for (entries, channel) in [
+            (vec![entry("os", os, "preview")], Some(Channel::Preview)),
+            (vec![entry("os", os, "stable")], Some(Channel::Stable)),
+            // Only the OS counts, and only the one in the folder.
+            (
+                vec![entry("app", os, "stable"), entry("os", "0", "stable")],
+                None,
+            ),
+        ] {
+            let index = serde_json::json!({"schema": 1, "bundles": entries}).to_string();
+            put_signed(dir.path(), "index.json", index.as_bytes(), "mowbite-index");
+            assert_eq!(loaded(&release, &signers).unwrap().channel, channel);
+        }
+        std::fs::write(release.join("index.json"), "{}").unwrap();
+        assert!(loaded(&release, &signers).is_err());
     }
 
     #[cfg(unix)]

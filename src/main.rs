@@ -6,7 +6,7 @@ use mowbite_installer::cli::{self, Args};
 use mowbite_installer::mower::{Mower, Progress, Tables, Wifi};
 use mowbite_installer::run::Goal;
 use mowbite_installer::run::Run;
-use mowbite_installer::sign::Signers;
+use mowbite_installer::sign::{Signers, signature};
 use mowbite_installer::store::Store;
 use mowbite_installer::text::{Bar, Owner, explain, german, stopped, text_of, word};
 use mowbite_installer::tron::module::{SPACE, Tron, before, check_wifi};
@@ -50,7 +50,7 @@ fn tron(
     let named = tables::loader(&tables.raw)?;
     let path = cli::release_file(&args.release, &named.file)?;
     let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
-    let loader = release::loader(&bytes, &cli::signature(&path)?, signers)?;
+    let loader = release::loader(&bytes, &signature(&path)?, signers)?;
     Ok((
         Tron {
             port: UsbPort { loader },

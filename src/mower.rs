@@ -224,6 +224,17 @@ pub struct Inputs {
     pub bundles: Vec<Bundle>,
     /// A signed kernel package of the release, for a mower that can take it.
     pub kernel: Option<Bundle>,
+    /// Where the OS comes from; the mower looks for its updates there. None when the release does not tell.
+    pub channel: Option<Channel>,
+}
+
+/// The releases a mower is offered as updates, by their names in index.json and at the mower: those of its channel
+/// and of the later ones here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Preview,
+    Stable,
 }
 
 impl Inputs {
@@ -240,6 +251,7 @@ impl Inputs {
             install_id: Secret::new(String::new()),
             bundles: Vec::new(),
             kernel: None,
+            channel: None,
         }
     }
 }

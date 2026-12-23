@@ -512,13 +512,13 @@ impl FirstStart for Confirm {
             .and_then(|seen| seen.map_err(|e| format!("{e:#}"))))
     }
 
-    async fn request(&self, method: &str) -> Result<Option<String>> {
+    async fn request(&self, method: &str, params: Value) -> Result<Option<String>> {
         let (addr, port) = *self
             .at
             .borrow()
             .first()
             .context("the mower was not reached on the network")?;
-        judge_request(&call(addr, port, method, json!({})).await?)
+        judge_request(&call(addr, port, method, params).await?)
     }
 }
 

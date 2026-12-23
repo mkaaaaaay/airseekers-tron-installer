@@ -148,7 +148,8 @@ permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig
 
 1. **Gets the release**: downloads the newest signed release from
    [mowbite-releases](https://github.com/mkaaaaaay/mowbite-releases) into the backup folder (about 220 MB), unless
-   you give it a release folder. Then checks the PC: room for the backup and the work files.
+   you give it a release folder. It takes the newest stable release, or the newest preview while there is no stable
+   one. Then checks the PC: room for the backup and the work files.
 2. **Finds the Tron** in its USB mode. On Windows it sets up the WinUSB driver once, if the Tron has none yet.
 3. **Backs it up**: the whole flash once, the system and every boot area a second time, compared by sha256. A backup
    that was started is resumed, never replaced.
@@ -160,7 +161,9 @@ permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig
    boot area is never written.
 6. **First start**: the mower joins your Wi-Fi and installs the OS, the planner and the app from what the installer
    gave it, without the internet. The installer finds it in your network and confirms the start. If the Wi-Fi does not
-   work, the mower opens a setup Wi-Fi of its own. Its name and key are on a sheet in the backup folder.
+   work, the mower opens a setup Wi-Fi of its own. Its name and key are on a sheet in the backup folder. Installed from
+   a preview, the mower is offered previews as updates too. Change that in the app under Settings › Software and data ›
+   Updates.
 7. **Hands over to the app**: map, RTK and the safety measurement follow in the setup of the MowBite app.
 
 </details>

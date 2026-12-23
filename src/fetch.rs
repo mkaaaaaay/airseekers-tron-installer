@@ -1,19 +1,22 @@
-//! The release files from the release repo, chosen by its signed index.json (mowbite-index): the newest OS for the
-//! platform, the planner and app its bundle.json names as bundled, and the highest base system it fits. The index
-//! only chooses and bounds; each file is checked against its own signature afterwards, as from a release folder.
+//! The release files from the release repo, chosen by its signed index.json (mowbite-index): the newest stable OS for
+//! the platform, or the newest preview while there is no stable one, the planner and app its bundle.json names as
+//! bundled, and the highest base system of its channel it fits. The index only chooses and bounds; each file is
+//! checked against its own signature afterwards, as from a release folder.
 
-use crate::mower::{Progress, Tables};
+use crate::mower::{Channel, Progress, Tables};
 use crate::release;
-use crate::sign::Signers;
+use crate::sign::{Signers, signature};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const RELEASES: &str = "https://github.com/mkaaaaaay/mowbite-releases/releases/download/";
-const INDEX: &str = "index/index.json";
+/// The release the index lies in, and its name there and in the release folder.
+const INDEX_RELEASE: &str = "index";
+pub const INDEX: &str = "index.json";
 const SCHEMA: u64 = 1;
 const MAX_INDEX: u64 = 256 << 10;
 const MAX_SIG: u64 = 64 << 10;
@@ -97,9 +100,40 @@ fn copy(
 }
 
 #[derive(Deserialize)]
-struct Index {
+pub struct Index {
     schema: u64,
     bundles: Vec<Entry>,
+}
+
+impl Index {
+    /// The index at path, once the signature beside it is checked.
+    pub fn read(path: &Path, signers: &Signers) -> Result<Self> {
+        let data = std::fs::read(path).with_context(|| path.display().to_string())?;
+        signers
+            .verify(&data, &signature(path)?, "mowbite-index")
+            .context(INDEX)?;
+        let index: Index = serde_json::from_slice(&data).context(INDEX)?;
+        ensure!(
+            index.schema == SCHEMA,
+            "index.json is not of schema {SCHEMA}"
+        );
+        Ok(index)
+    }
+
+    /// The channel of the OS bundle with this sha256.
+    pub fn channel_of(&self, sha256: &str) -> Option<Channel> {
+        self.bundles
+            .iter()
+            .find(|e| e.component == "os" && e.sha256 == sha256)?
+            .channel
+    }
+}
+
+/// A channel this program does not know reads as none, as at the mower.
+fn known_channel<'de, D: Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<Option<Channel>, D::Error> {
+    Ok(Channel::deserialize(serde_json::Value::deserialize(from)?).ok())
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -116,6 +150,8 @@ struct Entry {
     /// Of a base system: its number.
     #[serde(default)]
     base: Option<u32>,
+    #[serde(default, deserialize_with = "known_channel")]
+    channel: Option<Channel>,
 }
 
 impl Entry {
@@ -187,26 +223,28 @@ fn fetch_set(
     progress: &dyn Progress,
 ) -> Result<()> {
     progress.step("release.download");
-    let index = small(source, INDEX, MAX_INDEX)?;
-    let sig = small(source, &format!("{INDEX}.sig"), MAX_SIG)?;
-    signers
-        .verify(
-            &index,
-            &String::from_utf8(sig).context("index.json.sig")?,
-            "mowbite-index",
-        )
-        .context("index.json")?;
-    let index: Index = serde_json::from_slice(&index).context("index.json")?;
-    ensure!(
-        index.schema == SCHEMA,
-        "index.json is not of schema {SCHEMA}"
-    );
     let mut kept = Vec::new();
+    // The index stays beside the files it chose: it tells their channel.
+    let index = file(
+        source,
+        folder,
+        INDEX_RELEASE,
+        INDEX,
+        MAX_INDEX,
+        None,
+        progress,
+        &mut kept,
+    )?;
+    signed(source, folder, INDEX_RELEASE, INDEX, progress, &mut kept)?;
+    let index = Index::read(&index, signers)?;
 
-    let os = newest(&index, |e| {
-        e.component == "os" && e.platforms.iter().any(|p| p == platform)
-    })
-    .with_context(|| format!("index.json names no MowBite OS for {platform}"))?;
+    let os = index
+        .bundles
+        .iter()
+        .filter(|e| e.component == "os" && e.platforms.iter().any(|p| p == platform))
+        .filter(|e| e.channel.is_some())
+        .max_by_key(|e| (e.channel, e.serial))
+        .with_context(|| format!("index.json names no MowBite OS for {platform}"))?;
     let os_path = bundle(source, folder, os, progress, &mut kept)?;
     let needs = needs(&os_path)?;
     for component in ["planner", "app"] {
@@ -227,11 +265,12 @@ fn fetch_set(
 
     let kind = format!("{platform}-base");
     let least = needs.base.unwrap_or(0);
+    // One of another channel only when the channel of the OS has none that fits.
     let base = index
         .bundles
         .iter()
         .filter(|e| e.component == kind && e.base.is_some_and(|b| b >= least))
-        .max_by_key(|e| (e.base, e.serial))
+        .max_by_key(|e| (e.channel >= os.channel, e.base, e.serial))
         .with_context(|| {
             format!("index.json has no base system {least} or newer for {platform}")
         })?;
@@ -303,27 +342,6 @@ fn fetch_set(
         }
     }
     Ok(())
-}
-
-fn newest(index: &Index, pick: impl Fn(&Entry) -> bool) -> Option<&Entry> {
-    index
-        .bundles
-        .iter()
-        .filter(|e| pick(e))
-        .max_by_key(|e| e.serial)
-}
-
-fn small(source: &dyn Source, path: &str, max: u64) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    source.get(path, max, &mut out, &NoProgress)?;
-    Ok(out)
-}
-
-struct NoProgress;
-
-impl Progress for NoProgress {
-    fn step(&self, _: &'static str) {}
-    fn bytes(&self, _: u64, _: u64) {}
 }
 
 /// A bundle of the index and its .sig; sha256 and size as the index says.
@@ -475,7 +493,7 @@ fn loader(platform: &str, tables: &Tables) -> Result<(String, String)> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::testing::signed;
+    use crate::testing::{Quiet as NoProgress, signed};
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -554,12 +572,18 @@ mod tests {
             self.files.put(&url, data);
             self.files.put(&format!("{url}.sig"), "sig");
             let mut entry = serde_json::json!({"component": component, "revision": revision, "serial": serial,
-                "date": serial, "size": data.len(), "sha256": sha(data), "file": file, "url": url});
+                "date": serial, "size": data.len(), "sha256": sha(data), "file": file, "url": url,
+                "channel": "preview"});
             entry
                 .as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             self.entries.push(entry);
+        }
+
+        fn set_channel(&mut self, revision: &str, channel: &str) {
+            let mut entries = self.entries.iter_mut();
+            entries.find(|e| e["revision"] == revision).unwrap()["channel"] = channel.into();
         }
 
         fn index(&self) {
@@ -634,7 +658,7 @@ mod tests {
             r.files.put(&format!("{release}/loader.bin.sig"), "sig");
             r.entries.push(serde_json::json!({"component": "tron-base", "revision": release, "serial": serial,
                 "size": base.len(), "sha256": sha(&base), "file": "base.json", "url": format!("{release}/base.json"),
-                "base": number}));
+                "base": number, "channel": "preview"}));
         }
         r.index();
         Some(r)
@@ -661,6 +685,8 @@ mod tests {
                 "base-2.img.zst",
                 "base.json",
                 "base.json.sig",
+                "index.json",
+                "index.json.sig",
                 "loader.bin",
                 "loader.bin.sig",
                 "mowbite-app-a1.tar.gz",
@@ -673,6 +699,7 @@ mod tests {
                 "tables.json.sig",
             ]
         );
+        assert!(Index::read(&dir.path().join(INDEX), &r.signers).is_ok());
         assert_eq!(r.files.asked("tron-base-3/base.json"), 1);
         assert_eq!(
             r.files.asked("tron-base-1/base.json") + r.files.asked("tron-base-2/base.json"),
@@ -682,7 +709,52 @@ mod tests {
         fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap();
         assert_eq!(r.files.asked("os-o2/mowbite-os-o2.tar.gz"), 1);
         assert_eq!(r.files.asked("tron-base-3/base-2.img.zst"), 1);
-        assert_eq!(names(dir.path()).len(), 13);
+        assert_eq!(names(dir.path()).len(), 15);
+    }
+
+    #[test]
+    fn a_stable_release_goes_before_newer_previews() {
+        let Some(mut r) = release() else { return };
+        // The releases the OS and the base system came from.
+        let chosen = |r: &Release| {
+            r.index();
+            r.files.asked.borrow_mut().clear();
+            let dir = tempfile::tempdir().unwrap();
+            fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap();
+            let asked = r.files.asked.borrow();
+            ["os-", "tron-base-"].map(|kind| {
+                let path = asked.iter().find(|p| p.starts_with(kind)).unwrap();
+                path.split_once('/').unwrap().0.to_owned()
+            })
+        };
+        assert_eq!(chosen(&r), ["os-o2", "tron-base-3"]);
+
+        // A preview takes the highest base system, stable or not.
+        for stable in ["tron-base-2", "tron-base-3"] {
+            r.set_channel(stable, "stable");
+            assert_eq!(chosen(&r), ["os-o2", "tron-base-3"], "{stable}");
+            r.set_channel(stable, "preview");
+        }
+
+        // The bundled planner and the base system come from the previews while they have no stable release.
+        r.set_channel("o1", "stable");
+        r.set_channel("a1", "stable");
+        assert_eq!(chosen(&r), ["os-o1", "tron-base-3"]);
+        r.set_channel("tron-base-2", "stable");
+        assert_eq!(chosen(&r), ["os-o1", "tron-base-2"]);
+        // A stable base system older than the OS needs does not count.
+        r.set_channel("tron-base-2", "preview");
+        r.set_channel("tron-base-1", "stable");
+        assert_eq!(chosen(&r), ["os-o1", "tron-base-3"]);
+
+        // A channel this program does not know is none, as at the mower.
+        r.set_channel("o1", "nightly");
+        assert_eq!(chosen(&r), ["os-o2", "tron-base-3"]);
+        r.set_channel("o2", "nightly");
+        r.index();
+        let dir = tempfile::tempdir().unwrap();
+        let error = fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap_err();
+        assert!(format!("{error:#}").contains("no MowBite OS"), "{error:#}");
     }
 
     #[test]
@@ -706,7 +778,8 @@ mod tests {
         r.files.put("tron-base-4/base.json", base.clone());
         r.files.put("tron-base-4/base.json.sig", "sig");
         r.entries.push(serde_json::json!({"component": "tron-base", "revision": "tron-base-4", "serial": 10,
-            "size": base.len(), "sha256": sha(&base), "file": "base.json", "url": "tron-base-4/base.json", "base": 4}));
+            "size": base.len(), "sha256": sha(&base), "file": "base.json", "url": "tron-base-4/base.json", "base": 4,
+            "channel": "preview"}));
         r.index();
         let error = fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap_err();
         assert!(
@@ -752,6 +825,7 @@ mod tests {
             url: url.into(),
             platforms: vec![],
             base: None,
+            channel: None,
         };
         assert_eq!(
             entry("os-r/f.tar.gz", "f.tar.gz").release().unwrap(),

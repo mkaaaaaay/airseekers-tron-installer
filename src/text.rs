@@ -3,12 +3,14 @@
 
 use crate::awake::Awake;
 use crate::mower::{
-    BaseImage, Cancel, Ctx, Finding, Inputs, Log, Mower, Progress, Tables, Wifi, WorkDir, Written,
+    BaseImage, Cancel, Channel, Ctx, Finding, Inputs, Log, Mower, Progress, Tables, Wifi, WorkDir,
+    Written,
 };
 use crate::run::{Driver, Goal, Next, Step};
 use crate::secret::Secret;
 use crate::store::Store;
 use anyhow::Result;
+use serde_json::{Value, json};
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
@@ -182,7 +184,7 @@ pub trait FirstStart {
         Ok(Err("this frame asks no kernel".into()))
     }
     /// Calls method on the mower reached last: Ok(None) taken, Ok(Some(why)) refused.
-    async fn request(&self, _method: &str) -> Result<Option<String>> {
+    async fn request(&self, _method: &str, _params: Value) -> Result<Option<String>> {
         anyhow::bail!("this frame calls nothing on the mower")
     }
 }
@@ -664,6 +666,27 @@ const FRAME: &[(&str, &str, &str)] = &[
         "Address on your network: http://{name}.local/",
     ),
     (
+        "frame.channel_preview",
+        "Updates: der Mäher bekommt auch Vorabversionen, denn diese Installation ist eine. Ändern lässt sich das in \
+         MowBite unter Einstellungen › Software und Daten › Updates.",
+        "Updates: the mower also gets previews, as this install is one. Change it in MowBite under Settings › \
+         Software and data › Updates.",
+    ),
+    (
+        "frame.channel_stable",
+        "Updates: der Mäher bekommt nur stabile Versionen. Vorabversionen lassen sich in MowBite unter Einstellungen › \
+         Software und Daten › Updates dazunehmen.",
+        "Updates: the mower only gets stable versions. Add previews in MowBite under Settings › Software and data › \
+         Updates.",
+    ),
+    (
+        "frame.channel_not_told",
+        "Updates: diese Installation ist eine Vorabversion, der Mäher sucht aber nur nach stabilen. In MowBite unter \
+         Einstellungen › Software und Daten › Updates „Auch Vorabversionen“ wählen, sonst bekommt er keine Updates.",
+        "Updates: this install is a preview, but the mower only looks for stable versions. Choose \"Previews too\" in \
+         MowBite under Settings › Software and data › Updates, or it gets no updates.",
+    ),
+    (
         "frame.done_back",
         "Fertig: das Original-System ist zurück auf dem Mäher.",
         "Done: the original system is back on the mower.",
@@ -1081,6 +1104,8 @@ pub async fn run<M: Mower, F: FirstStart>(
     let mut usb_hinted = false;
     // Where the mower answered its first start.
     let mut found: Option<IpAddr> = None;
+    // Whether the mower knows the channel of its updates.
+    let mut told = false;
     let leave = |driver: &mut Driver<'_, M>, owner: &dyn Owner| -> Result<bool> {
         owner.end(false, stopped(driver.leave()?), &[]);
         Ok(false)
@@ -1216,7 +1241,7 @@ pub async fn run<M: Mower, F: FirstStart>(
             }
             Next::KernelProbe => {
                 owner.waits(word("frame.kernel_probe"));
-                if let Some(why) = first.request("host.kernel_probe").await? {
+                if let Some(why) = first.request("host.kernel_probe", json!({})).await? {
                     log.info("kernel_probe_refused", &why);
                     owner.say(&word("frame.kernel_refused").replace("{why}", &why));
                     driver.kernel_probed(false)?;
@@ -1269,7 +1294,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                     Some(asked) => asked,
                     None => {
                         owner.waits(word("frame.kernel_usb"));
-                        if let Some(why) = first.request("host.usb_mode").await? {
+                        if let Some(why) = first.request("host.usb_mode", json!({})).await? {
                             log.info("usb_mode_refused", &why);
                             owner.end(
                                 false,
@@ -1421,6 +1446,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                 };
                 owner.not_found(None);
                 if confirmed {
+                    told = tell_channel(first, inputs.channel, &log).await;
                     driver.started()?;
                 } else {
                     // Back in USB mode: write again, with another Wi-Fi, or go back.
@@ -1506,6 +1532,11 @@ pub async fn run<M: Mower, F: FirstStart>(
                 if driver.run.kernel_kept {
                     more.push(word("frame.kernel_kept").to_owned());
                 }
+                if goal == Goal::Install {
+                    // Again when the first try failed or an earlier start of the installer made it.
+                    told = told || tell_channel(first, inputs.channel, &log).await;
+                    more.push(word(channel_text(inputs.channel, told)).to_owned());
+                }
                 more.extend(later(texts, mower.after(goal)));
                 if goal == Goal::Back {
                     more.push(word("frame.back_next").to_owned());
@@ -1514,6 +1545,36 @@ pub async fn run<M: Mower, F: FirstStart>(
                 return Ok(true);
             }
         }
+    }
+}
+
+/// Sets the mower to look for updates in the channel its OS came from: a new system starts on stable. False when it
+/// did not take it; the install is whole either way.
+async fn tell_channel<F: FirstStart>(first: &F, channel: Option<Channel>, log: &dyn Log) -> bool {
+    let Some(channel) = channel else {
+        return false;
+    };
+    let answer = first
+        .request("update.set_channel", json!({"channel": channel}))
+        .await;
+    let why = match answer {
+        Ok(None) => {
+            log.info("update_channel", &format!("{channel:?}"));
+            return true;
+        }
+        Ok(Some(why)) => why,
+        Err(error) => format!("{error:#}"),
+    };
+    log.info("update_channel_not_set", &why);
+    false
+}
+
+/// Where the mower looks for updates from now on, for the last words.
+fn channel_text(channel: Option<Channel>, told: bool) -> &'static str {
+    match channel {
+        Some(Channel::Preview) if told => "frame.channel_preview",
+        Some(Channel::Preview) => "frame.channel_not_told",
+        Some(Channel::Stable) | None => "frame.channel_stable",
     }
 }
 
@@ -1681,7 +1742,7 @@ mod tests {
                 left.remove(0)
             })
         }
-        async fn request(&self, method: &str) -> Result<Option<String>> {
+        async fn request(&self, method: &str, _: Value) -> Result<Option<String>> {
             self.requests.borrow_mut().push(method.to_owned());
             match method {
                 "host.kernel_probe" => *self.fake.absent.borrow_mut() = self.probe.is_none(),
@@ -1878,8 +1939,8 @@ mod tests {
         async fn kernel(&self) -> Result<std::result::Result<crate::net::KernelSeen, String>> {
             self.0.kernel().await
         }
-        async fn request(&self, method: &str) -> Result<Option<String>> {
-            let answer = self.0.request(method).await;
+        async fn request(&self, method: &str, params: Value) -> Result<Option<String>> {
+            let answer = self.0.request(method, params).await;
             if method == "host.usb_mode" {
                 *self.0.fake.absent.borrow_mut() = true;
             }
@@ -2024,7 +2085,7 @@ mod tests {
         fake: &Fake,
         owner: &Script,
         goal: Goal,
-        first: &Confirms,
+        first: &impl FirstStart,
     ) -> Result<bool> {
         run(
             fake,
@@ -2102,6 +2163,67 @@ mod tests {
             ["open", "backup", "check", "prepare", "write"]
         );
         assert!(owner.ended.borrow()[0].contains(word("frame.done_install")));
+    }
+
+    /// A mower that starts at once and answers each request in turn.
+    struct Told {
+        answers: RefCell<Vec<Result<Option<String>>>>,
+        asked: RefCell<Vec<(String, Value)>>,
+    }
+
+    impl FirstStart for Told {
+        async fn confirm(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+        async fn request(&self, method: &str, params: Value) -> Result<Option<String>> {
+            self.asked.borrow_mut().push((method.to_owned(), params));
+            self.answers.borrow_mut().remove(0)
+        }
+    }
+
+    // A new system looks for stable updates only: installed from a preview it would never be offered one.
+    #[tokio::test(start_paused = true)]
+    async fn the_mower_is_told_the_channel_it_was_installed_from() {
+        use Channel::{Preview, Stable};
+        let lost = || Err(anyhow::anyhow!("no answer within 10 s"));
+        let refused = || Ok(Some("UNAUTHORIZED: login".to_owned()));
+        for (channel, answers, text) in [
+            (Some(Preview), vec![Ok(None)], "frame.channel_preview"),
+            (
+                Some(Preview),
+                vec![lost(), Ok(None)],
+                "frame.channel_preview",
+            ),
+            (
+                Some(Preview),
+                vec![lost(), refused()],
+                "frame.channel_not_told",
+            ),
+            (Some(Stable), vec![Ok(None)], "frame.channel_stable"),
+            // A release folder put together by hand does not tell: the mower stays on its own setting.
+            (None, vec![], "frame.channel_stable"),
+        ] {
+            let calls = answers.len();
+            let mut w = World::new();
+            w.inputs.channel = channel;
+            let first = Told {
+                answers: RefCell::new(answers),
+                asked: RefCell::default(),
+            };
+            let owner = Script::agreeing();
+            let ok = start(&mut w, &Fake::default(), &owner, Goal::Install, &first).await;
+            assert!(ok.unwrap(), "{channel:?}");
+            let name = if channel == Some(Stable) {
+                "stable"
+            } else {
+                "preview"
+            };
+            let asked = ("update.set_channel".to_owned(), json!({"channel": name}));
+            assert_eq!(*first.asked.borrow(), vec![asked; calls], "{channel:?}");
+            let ended = owner.ended.borrow();
+            let named: Vec<&String> = ended.iter().filter(|t| t.starts_with("Updates")).collect();
+            assert_eq!(named, [word(text)], "{channel:?} after {calls}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

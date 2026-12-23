@@ -3,11 +3,19 @@
 
 use anyhow::{Context, Result, bail};
 use ssh_key::{PublicKey, SshSig};
+use std::path::Path;
 
 const BUILTIN: &str = include_str!("../keys/allowed_signers");
 
 /// Larger files are signed through a sidecar that names their sha256.
 pub const MAX_SIGNED: usize = 256 << 20;
+
+/// The signature of the file at path, from the .sig beside it.
+pub fn signature(path: &Path) -> Result<String> {
+    let mut sig = path.as_os_str().to_owned();
+    sig.push(".sig");
+    std::fs::read_to_string(&sig).with_context(|| format!("{} has no .sig", path.display()))
+}
 
 struct Signer {
     key: PublicKey,
