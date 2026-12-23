@@ -230,7 +230,9 @@ function renderFound(s) {
 }
 
 function askSpace() {
-  const key = `${goal}|${$("store").value.trim()}`;
+  // As chosen now: the goal may be another one once the timer is up.
+  const params = { goal, path: $("store").value.trim() };
+  const key = JSON.stringify(params);
   if (!FILLS.includes(goal) || key === spaceFor) return;
   spaceFor = key;
   if (PREVIEW) {
@@ -239,7 +241,7 @@ function askSpace() {
   }
   clearTimeout(spaceTimer);
   spaceTimer = setTimeout(async () => {
-    const answer = await post("space", { goal, path: $("store").value.trim() }).catch(() => null);
+    const answer = await post("space", params).catch(() => null);
     if (spaceFor !== key) return;
     space = answer;
     render(state, false);
