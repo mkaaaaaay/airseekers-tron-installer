@@ -160,9 +160,7 @@ mod tests {
     fn tables_give_the_section_of_the_module() {
         let dir = tempfile::tempdir().unwrap();
         let text = json!({"schema": 1, "tron": {"parts": ["a"]}}).to_string();
-        let Some((public, sig)) = signed(dir.path(), "k", text.as_bytes(), "mowbite-tables") else {
-            return;
-        };
+        let (public, sig) = signed(dir.path(), "k", text.as_bytes(), "mowbite-tables");
         let keys = signers(&public);
         let t = tables(text.as_bytes(), &sig, &keys, "tron").unwrap();
         assert_eq!(
@@ -171,10 +169,10 @@ mod tests {
         );
         assert!(tables(text.as_bytes(), &sig, &keys, "nx60i").is_err());
         assert!(tables(text.replace('a', "b").as_bytes(), &sig, &keys, "tron").is_err());
-        let (_, base_sig) = signed(dir.path(), "k", text.as_bytes(), "mowbite-base").unwrap();
+        let (_, base_sig) = signed(dir.path(), "k", text.as_bytes(), "mowbite-base");
         assert!(tables(text.as_bytes(), &base_sig, &keys, "tron").is_err());
         let old = json!({"schema": 2, "tron": {}}).to_string();
-        let (_, old_sig) = signed(dir.path(), "k", old.as_bytes(), "mowbite-tables").unwrap();
+        let (_, old_sig) = signed(dir.path(), "k", old.as_bytes(), "mowbite-tables");
         assert!(tables(old.as_bytes(), &old_sig, &keys, "tron").is_err());
     }
 
@@ -197,9 +195,7 @@ mod tests {
             s.to_string()
         };
         let good = sidecar(json!({}));
-        let Some((public, sig)) = signed(dir.path(), "k", good.as_bytes(), "mowbite-base") else {
-            return;
-        };
+        let (public, sig) = signed(dir.path(), "k", good.as_bytes(), "mowbite-base");
         let keys = signers(&public);
         let (got, number) = base(good.as_bytes(), &sig, &keys, &image, "tron", &Quiet).unwrap();
         assert_eq!(
@@ -221,7 +217,7 @@ mod tests {
             json!({"extra": 1}),
         ] {
             let text = sidecar(bad.clone());
-            let (_, s) = signed(dir.path(), "k", text.as_bytes(), "mowbite-base").unwrap();
+            let (_, s) = signed(dir.path(), "k", text.as_bytes(), "mowbite-base");
             assert!(
                 base(text.as_bytes(), &s, &keys, &image, "tron", &Quiet).is_err(),
                 "{bad}"
@@ -251,9 +247,7 @@ mod tests {
         let text = json!({"schema": 1, "platform": "tron", "base": 2, "file": "base-9.img.zst",
             "size": data.len(), "sha256": sha, "pack": [[4096, 4096]]})
         .to_string();
-        let Some((public, sig)) = signed(dir.path(), "k", text.as_bytes(), "mowbite-base") else {
-            return;
-        };
+        let (public, sig) = signed(dir.path(), "k", text.as_bytes(), "mowbite-base");
         let keys = signers(&public);
         let seen = Seen(Default::default());
         let (got, _) = base(text.as_bytes(), &sig, &keys, &image, "tron", &seen).unwrap();
@@ -270,9 +264,7 @@ mod tests {
     fn a_loader_has_to_be_signed_and_small() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = vec![1u8; 1000];
-        let Some((public, sig)) = signed(dir.path(), "k", &bytes, "mowbite-tables") else {
-            return;
-        };
+        let (public, sig) = signed(dir.path(), "k", &bytes, "mowbite-tables");
         let keys = signers(&public);
         assert_eq!(loader(&bytes, &sig, &keys).unwrap(), bytes);
         assert!(loader(&[2u8; 1000], &sig, &keys).is_err());

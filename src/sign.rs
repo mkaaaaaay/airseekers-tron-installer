@@ -103,10 +103,7 @@ mod tests {
     #[test]
     fn only_an_allowed_key_in_its_namespace() {
         let dir = tempfile::tempdir().unwrap();
-        let Some((public, sig)) = signed(dir.path(), "a", b"base", "mowbite-base") else {
-            eprintln!("no ssh-keygen: skipped");
-            return;
-        };
+        let (public, sig) = signed(dir.path(), "a", b"base", "mowbite-base");
         let signers = Signers::parse(&format!(
             "mowbite namespaces=\"mowbite-base,mowbite-index\" {public}\n"
         ))
@@ -114,9 +111,9 @@ mod tests {
         signers.verify(b"base", &sig, "mowbite-base").unwrap();
         assert!(signers.verify(b"bass", &sig, "mowbite-base").is_err());
         assert!(signers.verify(b"base", &sig, "mowbite-index").is_err());
-        let (_, other_ns) = signed(dir.path(), "a", b"base", "mowbite-os").unwrap();
+        let (_, other_ns) = signed(dir.path(), "a", b"base", "mowbite-os");
         assert!(signers.verify(b"base", &other_ns, "mowbite-os").is_err());
-        let (_, stranger) = signed(dir.path(), "b", b"base", "mowbite-base").unwrap();
+        let (_, stranger) = signed(dir.path(), "b", b"base", "mowbite-base");
         assert!(signers.verify(b"base", &stranger, "mowbite-base").is_err());
         assert!(
             Signers::builtin()

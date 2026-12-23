@@ -555,7 +555,7 @@ mod tests {
 
     impl Release {
         fn sign(&self, data: &[u8], namespace: &str) -> String {
-            signed(self.keys.path(), "k", data, namespace).unwrap().1
+            signed(self.keys.path(), "k", data, namespace).1
         }
 
         /// A bundle in its release, named in the index.
@@ -598,10 +598,10 @@ mod tests {
     }
 
     /// Two OS for the Tron and one for another platform, two planners, an app, two base systems; signed index,
-    /// tables, loader and base.json. None without ssh-keygen.
-    fn release() -> Option<Release> {
+    /// tables, loader and base.json.
+    fn release() -> Release {
         let keys = tempfile::tempdir().unwrap();
-        let (public, _) = signed(keys.path(), "k", b"x", "mowbite-index")?;
+        let (public, _) = signed(keys.path(), "k", b"x", "mowbite-index");
         let signers = Signers::parse(&format!(
             "mowbite namespaces=\"mowbite-index,mowbite-tables,mowbite-base\" {public}\n"
         ))
@@ -661,7 +661,7 @@ mod tests {
                 "base": number, "channel": "preview"}));
         }
         r.index();
-        Some(r)
+        r
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -675,7 +675,7 @@ mod tests {
 
     #[test]
     fn the_newest_os_of_the_platform_with_what_it_bundles_and_a_base_it_fits() {
-        let Some(r) = release() else { return };
+        let r = release();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("mowbite-os-o1.tar.gz"), "from before").unwrap();
         fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap();
@@ -714,7 +714,7 @@ mod tests {
 
     #[test]
     fn a_stable_release_goes_before_newer_previews() {
-        let Some(mut r) = release() else { return };
+        let mut r = release();
         // The releases the OS and the base system came from.
         let chosen = |r: &Release| {
             r.index();
@@ -759,7 +759,7 @@ mod tests {
 
     #[test]
     fn a_failed_image_download_leaves_the_set_before() {
-        let Some(mut r) = release() else { return };
+        let mut r = release();
         let dir = tempfile::tempdir().unwrap();
         fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap();
         let before = names(dir.path());
@@ -793,7 +793,7 @@ mod tests {
 
     #[test]
     fn a_wrong_index_signature_or_file_stops_the_download() {
-        let Some(mut r) = release() else { return };
+        let mut r = release();
         let dir = tempfile::tempdir().unwrap();
         r.files
             .put("index/index.json.sig", r.sign(b"other", "mowbite-index"));

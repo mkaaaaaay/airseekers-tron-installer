@@ -226,7 +226,7 @@ no longer matches the mower.
 
 ## Build
 
-Rust 1.85 or newer:
+Rust 1.92 or newer, the tests also need ssh-keygen (OpenSSH) and mke2fs (e2fsprogs):
 
 ```
 cargo build --release

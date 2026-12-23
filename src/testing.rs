@@ -259,20 +259,15 @@ impl World {
 }
 
 #[cfg(unix)]
-// A key of its own and a signature of data, made by ssh-keygen; None where ssh-keygen is missing.
-pub fn signed(
-    dir: &std::path::Path,
-    name: &str,
-    data: &[u8],
-    namespace: &str,
-) -> Option<(String, String)> {
+// A key of its own and a signature of data, made by ssh-keygen.
+pub fn signed(dir: &std::path::Path, name: &str, data: &[u8], namespace: &str) -> (String, String) {
     let key = dir.join(name);
     if !key.exists() {
         let made = std::process::Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
             .arg(&key)
             .status()
-            .ok()?;
+            .expect("these tests need ssh-keygen from OpenSSH");
         assert!(made.success());
     }
     let file = dir.join(format!("{name}-{namespace}.data"));
@@ -291,12 +286,5 @@ pub fn signed(
     );
     let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
     let sig = std::fs::read_to_string(file.with_extension("data.sig")).unwrap();
-    Some((
-        public
-            .split_whitespace()
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" "),
-        sig,
-    ))
+    (public.trim().to_owned(), sig)
 }

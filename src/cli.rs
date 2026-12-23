@@ -713,20 +713,20 @@ mod tests {
         assert_ne!(setup(other.path()).unwrap().key.expose(), key.expose());
     }
 
-    /// data with its .sig as name in dir/release, signed by the key "k" in dir/keys. That key, None without ssh-keygen.
+    /// data with its .sig as name in dir/release, signed by the key "k" in dir/keys. That key.
     #[cfg(unix)]
-    fn put_signed(dir: &Path, name: &str, data: &[u8], namespace: &str) -> Option<String> {
-        let (public, sig) = crate::testing::signed(&dir.join("keys"), "k", data, namespace)?;
+    fn put_signed(dir: &Path, name: &str, data: &[u8], namespace: &str) -> String {
+        let (public, sig) = crate::testing::signed(&dir.join("keys"), "k", data, namespace);
         let release = dir.join("release");
         std::fs::write(release.join(name), data).unwrap();
         std::fs::write(release.join(format!("{name}.sig")), sig).unwrap();
-        Some(public)
+        public
     }
 
     /// dir/release with one bundle per component by put_signed(), that of the OS with `os` as bundle.json, and the
     /// signers that take them, an index and a base system.
     #[cfg(unix)]
-    fn signed_bundles(dir: &Path, os: &str) -> Option<(PathBuf, Signers)> {
+    fn signed_bundles(dir: &Path, os: &str) -> (PathBuf, Signers) {
         let release = dir.join("release");
         std::fs::create_dir(&release).unwrap();
         std::fs::create_dir(dir.join("keys")).unwrap();
@@ -737,11 +737,11 @@ mod tests {
                 "os" => std::fs::read(bundle_with(dir, os)).unwrap(),
                 _ => format!("{component} bundle").into_bytes(),
             };
-            public = put_signed(dir, &name, &data, &format!("mowbite-{component}"))?;
+            public = put_signed(dir, &name, &data, &format!("mowbite-{component}"));
         }
         let names = "mowbite-os,mowbite-planner,mowbite-app,mowbite-index,mowbite-base";
         let signers = format!("mowbite namespaces=\"{names}\" {public}\n");
-        Some((release, Signers::parse(&signers).unwrap()))
+        (release, Signers::parse(&signers).unwrap())
     }
 
     /// prepare() for a check with dir/release and base system `number`.
@@ -783,9 +783,7 @@ mod tests {
     fn an_os_does_not_go_on_a_base_system_older_than_it_needs() {
         let dir = tempfile::tempdir().unwrap();
         let os = r#"{"component": "os", "base": 2}"#;
-        let Some((_, signers)) = signed_bundles(dir.path(), os) else {
-            return;
-        };
+        let (_, signers) = signed_bundles(dir.path(), os);
         let found = prepared(dir.path(), &signers, 2).unwrap();
         assert_eq!(found.inputs.bundles.len(), 6);
         let error = prepared(dir.path(), &signers, 1).err().unwrap();
@@ -799,9 +797,7 @@ mod tests {
     #[test]
     fn bundles_need_one_good_signature_each() {
         let dir = tempfile::tempdir().unwrap();
-        let Some((release, signers)) = signed_bundles(dir.path(), r#"{"component": "os"}"#) else {
-            return;
-        };
+        let (release, signers) = signed_bundles(dir.path(), r#"{"component": "os"}"#);
         let found = bundles(&release, &signers).unwrap();
         let names: Vec<_> = found
             .iter()
@@ -842,9 +838,7 @@ mod tests {
     fn the_index_beside_the_bundles_tells_the_channel_of_the_os() {
         use crate::mower::Channel;
         let dir = tempfile::tempdir().unwrap();
-        let Some((release, signers)) = signed_bundles(dir.path(), r#"{"component": "os"}"#) else {
-            return;
-        };
+        let (release, signers) = signed_bundles(dir.path(), r#"{"component": "os"}"#);
         // A folder put together by hand, or loaded by an installer that did not keep the index.
         let found = loaded(&release, &signers).unwrap();
         assert_eq!((found.channel, found.bundles.len()), (None, 6));
@@ -882,9 +876,7 @@ mod tests {
         let name = release.join("mowbite-kernel-6.12.69-10-mowbite.tar.gz");
         std::fs::write(&name, b"kernel").unwrap();
         let sig = |ns: &str| signed(&keys, "k", b"kernel", ns);
-        let Some((public, as_kernel)) = sig("mowbite-kernel") else {
-            return;
-        };
+        let (public, as_kernel) = sig("mowbite-kernel");
         let both = Signers::parse(&format!(
             "mowbite namespaces=\"mowbite-os,mowbite-kernel\" {public}\n"
         ))
@@ -901,12 +893,12 @@ mod tests {
         assert!(kernel_package(&release, &bundles_only).is_err());
         // Signed as an OS or host bundle, it is no kernel.
         for ns in ["mowbite-os", "mowbite-host"] {
-            std::fs::write(&sig_path, sig(ns).unwrap().1).unwrap();
+            std::fs::write(&sig_path, sig(ns).1).unwrap();
             assert!(kernel_package(&release, &both).is_err(), "{ns}");
         }
         // A kernel signature makes no OS bundle.
         let os = b"os bundle";
-        let (_, kernel_sig) = signed(&keys, "k", os, "mowbite-kernel").unwrap();
+        let (_, kernel_sig) = signed(&keys, "k", os, "mowbite-kernel");
         assert!(both.verify(os, &kernel_sig, "mowbite-os").is_err());
         // Without a package the release has no kernel; two are refused.
         std::fs::remove_file(&name).unwrap();
