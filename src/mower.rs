@@ -153,6 +153,11 @@ impl WritePlan {
     pub fn fits(&self) -> bool {
         self.sectors > 0 && self.sectors == self.partition_sectors
     }
+
+    /// The work images of this plan and of what it writes with it.
+    pub fn images(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.image).chain(self.also.iter().map(|more| &more.image))
+    }
 }
 
 /// Context of the error of write() or back() when it failed before the first block went to the device: the system

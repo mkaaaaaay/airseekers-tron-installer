@@ -107,7 +107,8 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
      `./mowbite-installer`.
 3. **Choose what it should do** and the backup folder: install MowBite OS, back up and check only (writes nothing to
    the mower, at the end you can install right away), or write the vendor system back. For an installation
-   it also asks for the name and key of your Wi-Fi: the key goes only to the mower.
+   it also asks for the name and key of your Wi-Fi: the key goes only to the mower and stays in the backup folder no
+   longer than until the mower is completely written.
 4. **Connect the Tron** when the page asks for it.
    1. Battery in, Tron off and not on its charging station.
    2. Take off the upper camera unit. A USB-C socket sits behind it.

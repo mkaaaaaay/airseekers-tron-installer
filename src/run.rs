@@ -208,10 +208,12 @@ impl Run {
         self
     }
 
-    /// The prepared image holds the Wi-Fi keys: gone once it is not going to be written.
+    /// The prepared images hold the Wi-Fi keys: gone once no write needs them any more.
     fn discard_plan(&mut self) {
         if let Some(plan) = self.plan.take() {
-            let _ = std::fs::remove_file(&plan.image);
+            for image in plan.images() {
+                let _ = std::fs::remove_file(image);
+            }
         }
     }
 }
@@ -499,7 +501,7 @@ impl<'m, M: Mower> Driver<'m, M> {
         self.run.wrote = true;
         self.run.went_back = self.run.goal == Goal::Back;
         self.run.left_usb = false;
-        self.run.plan = None;
+        self.run.discard_plan();
         self.to(after)
     }
 
@@ -559,8 +561,8 @@ impl<'m, M: Mower> Driver<'m, M> {
         if back {
             self.run.goal = Goal::Back;
         }
-        if self.run.plan.as_ref().is_some_and(|p| !p.image.exists()) {
-            self.run.plan = None;
+        if back || self.run.plan.as_ref().is_some_and(|p| !p.image.exists()) {
+            self.run.discard_plan();
         }
         self.chosen = true;
         self.to(Step::Connect)
@@ -763,6 +765,29 @@ mod tests {
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Done);
         assert_eq!(fake.ran("back"), 1);
         assert_eq!(fake.ran("write"), 1);
+    }
+
+    // They stay after a failed write for writing again, and go with the choice of the way back or a finished write.
+    #[tokio::test]
+    async fn prepared_images_go_once_nothing_writes_them() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        *fake.fail_write.borrow_mut() = true;
+        let work = tempfile::tempdir().unwrap();
+        *fake.image.borrow_mut() = work.path().join("system.img");
+        let images = || std::fs::read_dir(work.path()).unwrap().count();
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert!(w.after_yes(&mut d).await.is_err());
+        assert!(!d.leave().unwrap());
+        assert_eq!(images(), 2);
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
+        d.choose(true).unwrap();
+        assert_eq!(images(), 0);
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Done);
+        *fake.fail_write.borrow_mut() = false;
+        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+        assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::Network);
+        assert_eq!((fake.ran("prepare"), images()), (2, 0));
     }
 
     // The install after a way back was cut off: what is on the device is half ours, so it is not compared.

@@ -685,7 +685,7 @@ impl<P: Port> Mower for Tron<P> {
                     .await;
             disk = seq.area(r)?;
         }
-        for path in std::iter::once(&plan.image).chain(plan.also.iter().map(|p| &p.image)) {
+        for path in plan.images() {
             if let Err(e) = std::fs::remove_file(path) {
                 ctx.log
                     .info("tron.work_image_kept", &format!("{}: {e}", path.display()));

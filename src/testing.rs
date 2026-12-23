@@ -32,7 +32,7 @@ pub struct Fake {
     pub write_error: RefCell<Option<anyhow::Error>>,
     /// detect finds the mower without its driver until install_usb_driver ran.
     pub no_driver: RefCell<bool>,
-    /// Where prepare leaves its image; nowhere when empty.
+    /// Where prepare leaves its image, with a second one beside it; nowhere when empty.
     pub image: RefCell<PathBuf>,
     /// The error the next write of the kernel ends with.
     pub kernel_error: RefCell<Option<anyhow::Error>>,
@@ -121,19 +121,24 @@ impl Mower for Fake {
         _: &mut Ctx<'_>,
     ) -> Result<WritePlan> {
         self.calls.borrow_mut().push("prepare");
-        let image = self.image.borrow().clone();
-        if !image.as_os_str().is_empty() {
-            std::fs::write(&image, b"image")?;
-        }
-        Ok(WritePlan {
+        let mut plan = WritePlan {
             partition: "rootfs".into(),
             first_sector: 100,
             sectors: 100,
             partition_sectors: 100,
-            image,
+            image: self.image.borrow().clone(),
             sha256: String::new(),
             also: Vec::new(),
-        })
+        };
+        if !plan.image.as_os_str().is_empty() {
+            let mut more = plan.clone();
+            more.image.set_extension("more");
+            plan.also.push(more);
+            for image in plan.images() {
+                std::fs::write(image, b"image")?;
+            }
+        }
+        Ok(plan)
     }
     async fn write(&self, _: (), _: &Backup, _: &WritePlan, _: &mut Ctx<'_>) -> Result<()> {
         self.calls.borrow_mut().push("write");
