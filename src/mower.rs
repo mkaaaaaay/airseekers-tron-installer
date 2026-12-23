@@ -37,7 +37,8 @@ pub struct Meter<'a> {
     cancel: &'a Cancel,
     progress: Option<&'a dyn Progress>,
     total: u64,
-    done: u64,
+    /// Set back when something done has to be done again.
+    pub done: u64,
 }
 
 impl<'a> Meter<'a> {

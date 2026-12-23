@@ -53,13 +53,7 @@ pub async fn belongs_here<D: Disk>(
             .iter()
             .find(|a| a.name == *name)
             .with_context(|| format!("no area {name}"))?;
-        let got = read_area(
-            disk,
-            area,
-            &mut Meter::silent(&Cancel::default()),
-            &mut |_| Ok(()),
-        )
-        .await?;
+        let got = read_area(disk, area, &mut Meter::silent(&Cancel::default())).await?;
         ensure!(
             got == *want,
             "{name} differs from the backup: this backup belongs to another mower"

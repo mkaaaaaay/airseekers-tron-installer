@@ -262,7 +262,7 @@ async fn holds_saved<D: Disk>(
         .into_iter()
         .find(|a| a.name == name)
         .with_context(|| format!("no area {name}"))?;
-    let now = backup::read_area(disk, &area, &mut Meter::silent(cancel), &mut |_| Ok(())).await?;
+    let now = backup::read_area(disk, &area, &mut Meter::silent(cancel)).await?;
     Ok(now == saved_sha256(b, name)?)
 }
 

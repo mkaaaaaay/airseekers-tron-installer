@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use ext4_view::Ext4Read;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+use zstd::zstd_safe::{CParameter, compress_bound, find_frame_compressed_size};
 
 /// Raw bytes per frame.
 pub const FRAME: usize = 4 << 20;
@@ -15,23 +16,31 @@ const FOOTER: u64 = 9;
 /// Unpacked frames kept for reads close to each other.
 const CACHED: usize = 8;
 
+/// Packed and raw length of a frame.
+pub type Sizes = (u32, u32);
+
 /// Packs everything written into frames, several frames side by side on all cores; finish() writes the seek table.
 pub struct FrameWriter<W: Write> {
     out: W,
     filling: Vec<u8>,
     full: Vec<Vec<u8>>,
     batch: usize,
-    sizes: Vec<(u32, u32)>,
+    sizes: Vec<Sizes>,
 }
 
 impl<W: Write> FrameWriter<W> {
     pub fn new(out: W) -> Self {
+        Self::after(out, Vec::new())
+    }
+
+    /// Goes on behind the frames of these sizes, which `out` holds already.
+    pub fn after(out: W, sizes: Vec<Sizes>) -> Self {
         FrameWriter {
             out,
             filling: Vec::with_capacity(FRAME),
             full: Vec::new(),
             batch: std::thread::available_parallelism().map_or(1, |n| n.get()),
-            sizes: Vec::new(),
+            sizes,
         }
     }
 
@@ -95,8 +104,42 @@ impl<W: Write> FrameWriter<W> {
 /// One independent frame with its content size and checksum, so each frame proves itself when unpacked.
 fn pack(raw: &[u8]) -> Result<Vec<u8>> {
     let mut c = zstd::bulk::Compressor::new(LEVEL)?;
-    c.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))?;
+    c.set_parameter(CParameter::ChecksumFlag(true))?;
     Ok(c.compress(raw)?)
+}
+
+/// The frames of FRAME raw bytes at the start of a file, as far as an aborted run wrote them whole.
+pub struct WholeFrames {
+    file: File,
+    /// Read from the file behind the last frame.
+    ahead: Vec<u8>,
+}
+
+impl WholeFrames {
+    pub fn new(file: File) -> Self {
+        WholeFrames {
+            file,
+            ahead: Vec::new(),
+        }
+    }
+
+    /// The next frame, packed and raw; None where the file ends or goes on with anything else.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let room = compress_bound(FRAME) - self.ahead.len();
+        (&mut self.file)
+            .take(room as u64)
+            .read_to_end(&mut self.ahead)?;
+        let Ok(len) = find_frame_compressed_size(&self.ahead) else {
+            return Ok(None);
+        };
+        let packed: Vec<u8> = self.ahead.drain(..len).collect();
+        Ok(zstd::bulk::Decompressor::new()?
+            .decompress(&packed, FRAME)
+            .ok()
+            .filter(|raw| raw.len() == FRAME)
+            .map(|raw| (packed, raw)))
+    }
 }
 
 struct Frame {

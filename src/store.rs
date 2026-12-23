@@ -1,12 +1,13 @@
 //! The backup folder of one mower: files are only ever created, never replaced, and each one is listed with its
-//! sha256 in SHA256SUMS once it is complete. A file without its line is unfinished and is never used.
+//! sha256 in SHA256SUMS once it is complete. A file without its line is unfinished and is never used; a later run may
+//! go on writing it.
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const SUMS: &str = "SHA256SUMS";
@@ -210,6 +211,35 @@ impl Store {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
+    }
+
+    /// A file left unfinished by an abort, to see how much of it is whole; None when there is none.
+    pub fn unfinished(&self, name: &str) -> Result<Option<File>> {
+        check_name(name)?;
+        if self.recorded(name)?.is_some() {
+            return Ok(None);
+        }
+        match File::open(self.root.join(name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            file => Ok(Some(file?)),
+        }
+    }
+
+    /// Goes on writing an unfinished file behind its first `len` bytes, whose hash so far is `hash`; the rest goes.
+    pub fn go_on(&mut self, name: &str, len: u64, hash: Sha256) -> Result<NewFile> {
+        check_name(name)?;
+        if self.recorded(name)?.is_some() {
+            bail!("{name} is finished and stays");
+        }
+        let mut file = OpenOptions::new().write(true).open(self.root.join(name))?;
+        file.set_len(len)?;
+        file.seek(SeekFrom::End(0))?;
+        Ok(NewFile {
+            file,
+            hash,
+            name: name.to_string(),
+            root: self.root.clone(),
+        })
     }
 
     pub fn path(&self, name: &str) -> Result<PathBuf> {
