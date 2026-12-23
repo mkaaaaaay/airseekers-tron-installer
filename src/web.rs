@@ -340,9 +340,15 @@ impl Server {
             }
         });
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let _ = serve(stream, port, &key, &shared);
-            }
+            let (key, shared) = (&key, &shared);
+            std::thread::scope(|scope| {
+                for stream in listener.incoming().flatten() {
+                    // A thread for each: a browser opens connections ahead and sends on them only later.
+                    scope.spawn(move || {
+                        let _ = serve(stream, port, key, shared);
+                    });
+                }
+            });
         });
         Ok(server)
     }
@@ -1399,5 +1405,18 @@ mod tests {
             text.contains("Content-Security-Policy") && text.contains("\"log_next\":0"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn an_idle_connection_keeps_no_other_waiting() {
+        let server = Server::start(Arc::new(Shared::default())).unwrap();
+        let connect = || TcpStream::connect((Ipv4Addr::LOCALHOST, server.port)).unwrap();
+        let _idle = connect();
+        let mut stream = connect();
+        stream.set_read_timeout(Some(IDLE / 2)).unwrap();
+        write!(stream, "GET / HTTP/1.1\r\n\r\n").unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        assert!(text.starts_with("HTTP/1.1 421"), "{text}");
     }
 }
