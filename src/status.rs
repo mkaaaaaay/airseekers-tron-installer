@@ -19,7 +19,6 @@ pub const GOAL: &str = "status";
 const HOST: &str = "mowbite/host/status";
 const UPDATE: &str = "mowbite/update/status";
 const BRIDGE: &str = "mowbite/bridge/status";
-const AUTH: &str = "mowbite/auth/status";
 /// The app for the updater, and its name for a mower whose updater does not tell of it.
 const APP: &str = "app";
 const APP_NAME: &str = "MowBite App";
@@ -166,7 +165,7 @@ async fn read(addr: IpAddr, port: u16) -> Seen {
         if !net::reachable(addr, port).await {
             return HashMap::new();
         }
-        net::retained(addr, port, &[HOST, UPDATE, BRIDGE, AUTH])
+        net::retained(addr, port, &[HOST, UPDATE, BRIDGE, net::LOGIN])
             .await
             .unwrap_or_default()
     };
@@ -276,7 +275,7 @@ fn judge(seen: &Seen) -> Vec<Line> {
     let told = |topic: &str| seen.told.get(topic).unwrap_or(&Value::Null);
     let (host, update) = (told(HOST), told(UPDATE));
     let answers = host["online"] == true;
-    let login = matches!(told(AUTH)["state"].as_str(), Some("unset" | "set"));
+    let login = net::login_on(told(net::LOGIN));
     let no_os = answers && !host["os"]["revision"].is_string();
     let missing = missing(update, &seen.app);
     let work = Work::of(update, &missing);
@@ -878,7 +877,7 @@ mod tests {
         let login = |app: fn() -> App| {
             with(|seen| {
                 seen.app = app();
-                seen.told = HashMap::from([(AUTH.to_owned(), json!({"state": "set"}))]);
+                seen.told = HashMap::from([(net::LOGIN.to_owned(), json!({"state": "set"}))]);
             })
         };
         let lines = login(|| App::Version("1.5.0".into()));

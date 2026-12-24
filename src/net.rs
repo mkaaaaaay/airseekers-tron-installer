@@ -1,7 +1,7 @@
 //! The network part of the first start: the mower announces _mowbite._tcp over mDNS (avahi of the base system), the
-//! installer asks mowbite-host on its broker to confirm the start (host.confirm_start). The broker has no login, so
-//! nothing secret goes over it: the answer proves the mower with an HMAC of a fresh challenge under the install id
-//! that only the pack and the sheet hold.
+//! installer asks mowbite-host on its broker to confirm the start (host.confirm_start), signed in nowhere. Nothing
+//! secret goes over it: the answer proves the mower with an HMAC of a fresh challenge under the install id that only
+//! the pack and the sheet hold.
 
 use crate::secret::Secret;
 use crate::text::FirstStart;
@@ -23,6 +23,8 @@ const RESOLVE: Duration = Duration::from_secs(3);
 const BROKER: u16 = 1883;
 /// More than any message of the mower takes; the library stops at 10 KiB otherwise.
 const MAX_MESSAGE: usize = 1 << 20;
+/// Where the mower tells anyone the state of its login.
+pub const LOGIN: &str = "mowbite/auth/status";
 /// The mower on its setup Wi-Fi (shared mode of NetworkManager), tried beside what the search finds.
 pub const SETUP_ADDR: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 42, 0, 1));
 
@@ -119,28 +121,53 @@ pub fn judge_request(answer: &Value) -> Result<Option<String>> {
     Ok(Some(format!("{reason}: {message}")))
 }
 
-/// One JSON-RPC call on the broker at addr; the host answers on rpc/response with the id of the request.
+/// Whether the login is on by what LOGIN tells: from anyone not signed in the broker then takes only the anteroom.
+pub fn login_on(status: &Value) -> bool {
+    matches!(status["state"].as_str(), Some("unset" | "set"))
+}
+
+/// One JSON-RPC call on the broker at addr, with the login on in the anteroom of the host, which knows
+/// host.confirm_start and refuses the other calls of the installer. The answer carries the id of the request.
 pub async fn call(addr: IpAddr, port: u16, method: &str, params: Value) -> Result<Value> {
     let id = format!("installer-{:016x}", rand_id());
     let mut options = MqttOptions::new(id.clone(), addr.to_string(), port);
     options.set_keep_alive(Duration::from_secs(15));
     let (client, mut events) = AsyncClient::new(options, 10);
+    let own = format!("mowbite/auth/response/{id}");
     let work = async {
-        let mut sent = false;
+        let mut login = false;
+        let mut answers = 0;
         loop {
             match events.poll().await.context("broker of the mower")? {
                 Event::Incoming(Packet::ConnAck(_)) => {
-                    client.subscribe("rpc/response", QoS::AtLeastOnce).await?
+                    client.subscribe(LOGIN, QoS::AtMostOnce).await?;
+                    // The broker sends the state of the login before it answers the second one.
+                    let both = ["rpc/response", &own]
+                        .map(|t| SubscribeFilter::new(t.to_owned(), QoS::AtLeastOnce));
+                    client.subscribe_many(both).await?;
                 }
-                Event::Incoming(Packet::SubAck(_)) if !sent => {
-                    let request =
-                        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-                    client
-                        .publish("rpc/request", QoS::AtLeastOnce, false, request.to_string())
-                        .await?;
-                    sent = true;
+                Event::Incoming(Packet::SubAck(_)) => {
+                    answers += 1;
+                    if answers == 2 {
+                        let mut request =
+                            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+                        let topic = if login {
+                            request["client"] = json!(id);
+                            "mowbite/auth/request"
+                        } else {
+                            "rpc/request"
+                        };
+                        client
+                            .publish(topic, QoS::AtLeastOnce, false, request.to_string())
+                            .await?;
+                    }
                 }
-                Event::Incoming(Packet::Publish(p)) if p.topic == "rpc/response" => {
+                Event::Incoming(Packet::Publish(p)) if p.topic == LOGIN => {
+                    login = serde_json::from_slice(&p.payload).is_ok_and(|told| login_on(&told));
+                }
+                Event::Incoming(Packet::Publish(p))
+                    if p.topic == "rpc/response" || p.topic == own =>
+                {
                     if let Ok(answer) = serde_json::from_slice::<Value>(&p.payload)
                         && answer.get("id").and_then(Value::as_str) == Some(id.as_str())
                     {
@@ -544,55 +571,119 @@ mod tests {
         );
     }
 
-    /// The broker of a mower in short: takes one client, answers its two subscriptions and sends the retained
-    /// messages in between.
-    fn broker(retained: Vec<(&'static str, String)>) -> u16 {
+    /// The broker of a mower in short: takes one client, answers its two subscriptions, sends the retained messages in
+    /// between and answers one call, which it hands out with its topic.
+    fn broker(
+        retained: Vec<(&'static str, String)>,
+    ) -> (u16, std::sync::mpsc::Receiver<(String, Value)>) {
         use std::io::{Read, Write};
-        fn packet(stream: &mut std::net::TcpStream) -> Vec<u8> {
-            let mut head = [0; 2];
-            stream.read_exact(&mut head).unwrap();
-            // Every packet of the client is shorter than 128 bytes, so its length takes one.
-            let mut body = vec![0; usize::from(head[1])];
-            stream.read_exact(&mut body).unwrap();
-            body
+        fn packet(stream: &mut std::net::TcpStream) -> std::io::Result<Vec<u8>> {
+            let mut byte = [0; 1];
+            stream.read_exact(&mut byte)?;
+            let (mut length, mut shift) = (0, 0);
+            loop {
+                stream.read_exact(&mut byte)?;
+                length |= usize::from(byte[0] & 0x7f) << shift;
+                shift += 7;
+                if byte[0] & 0x80 == 0 {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body)?;
+            Ok(body)
+        }
+        fn publish(stream: &mut std::net::TcpStream, head: u8, topic: &str, message: &str) {
+            let mut out = (topic.len() as u16).to_be_bytes().to_vec();
+            out.extend([topic.as_bytes(), message.as_bytes()].concat());
+            let mut length = out.len();
+            let mut head = vec![head];
+            while length > 127 {
+                head.push((length % 128) as u8 | 0x80);
+                length /= 128;
+            }
+            head.push(length as u8);
+            stream.write_all(&[head, out].concat()).unwrap();
         }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (calls, called) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            packet(&mut stream);
+            let connect = packet(&mut stream).unwrap();
+            // Ten bytes of protocol, flags and keep-alive, the length, the id.
+            let id =
+                String::from_utf8(connect[12..12 + usize::from(connect[11])].to_vec()).unwrap();
             stream.write_all(&[0x20, 2, 0, 0]).unwrap();
-            let first = packet(&mut stream);
+            let first = packet(&mut stream).unwrap();
             // Not given to anyone, as with the login on: the code for a refused topic.
             stream
                 .write_all(&[0x90, 4, first[0], first[1], 0, 0x80])
                 .unwrap();
             for (topic, message) in retained {
-                let mut out = (topic.len() as u16).to_be_bytes().to_vec();
-                out.extend([topic.as_bytes(), message.as_bytes()].concat());
-                let mut length = out.len();
-                let mut head = vec![0x31];
-                while length > 127 {
-                    head.push((length % 128) as u8 | 0x80);
-                    length /= 128;
-                }
-                head.push(length as u8);
-                stream.write_all(&[head, out].concat()).unwrap();
+                publish(&mut stream, 0x31, topic, &message);
             }
-            let second = packet(&mut stream);
+            let second = packet(&mut stream).unwrap();
             stream
                 .write_all(&[0x90, 3, second[0], second[1], 0])
                 .unwrap();
+            // A client that only reads leaves here.
+            let Ok(call) = packet(&mut stream) else {
+                return;
+            };
+            if call.is_empty() {
+                return;
+            }
+            let end = 2 + usize::from(call[1]);
+            let topic = String::from_utf8(call[2..end].to_vec()).unwrap();
+            stream
+                .write_all(&[0x40, 2, call[end], call[end + 1]])
+                .unwrap();
+            let request: Value = serde_json::from_slice(&call[end + 2..]).unwrap();
+            // The host answers the client it is told, the broker lets each one read only its own answers.
+            let to = if topic == "mowbite/auth/request" {
+                assert_eq!(request["client"], id);
+                format!("mowbite/auth/response/{id}")
+            } else {
+                "rpc/response".to_owned()
+            };
+            let answer = json!({"id": request["id"], "result": {"trial": false}});
+            publish(&mut stream, 0x30, &to, &answer.to_string());
+            calls.send((topic, request)).unwrap();
             let _ = stream.read(&mut [0; 16]);
         });
-        port
+        (port, called)
+    }
+
+    // With the login on, as after a new install that kept it, only the anteroom of the host hears the installer.
+    #[tokio::test]
+    async fn a_call_goes_to_the_anteroom_while_the_login_is_on() {
+        for (state, topic) in [
+            (None, "rpc/request"),
+            (Some("open"), "rpc/request"),
+            (Some("unset"), "mowbite/auth/request"),
+            (Some("set"), "mowbite/auth/request"),
+        ] {
+            let told = state.map(|s| (LOGIN, json!({"state": s}).to_string()));
+            let (port, called) = broker(told.into_iter().collect());
+            let home = IpAddr::V4(Ipv4Addr::LOCALHOST);
+            let params = json!({"challenge": "ab".repeat(32)});
+            let answer = call(home, port, "host.confirm_start", params.clone())
+                .await
+                .unwrap();
+            assert_eq!(answer["result"], json!({"trial": false}), "{state:?}");
+            let (asked_on, request) = called.recv().unwrap();
+            assert_eq!(asked_on, topic, "{state:?}");
+            assert_eq!(request["method"], "host.confirm_start");
+            assert_eq!(request["params"], params);
+        }
     }
 
     // The status of the updater is longer than the library takes by itself, and the wait ends with the last message.
     #[tokio::test]
     async fn the_retained_messages_of_a_broker() {
         let long = json!({"notes": "x".repeat(30_000)});
-        let port = broker(vec![
+        let (port, _called) = broker(vec![
             ("a/status", long.to_string()),
             ("a/text", "no JSON".into()),
         ]);

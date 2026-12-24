@@ -197,8 +197,8 @@ while writing: start the installer again with the same backup folder, it offers 
 - It never sends a drive or blade command. The new system starts with the hardware off until the setup in the app.
 - Everything it installs is checked against keys built into the installer. Unsigned or changed files are refused.
 - Nothing of the vendor is downloaded or shared: the parts the new system needs come from your own backup.
-- The MQTT broker on the mower has no login. Keep the mower in a network you trust and never open its ports to the
-  internet.
+- Until the login is set up in the app, anyone in your network can control the mower over its MQTT broker. Keep the
+  mower in a network you trust and never open its ports to the internet.
 
 A robot mower has a turning blade and drives by itself. Read
 [Safety](https://github.com/mkaaaaaay/mowbite-os#safety) of MowBite OS before the first drive.
