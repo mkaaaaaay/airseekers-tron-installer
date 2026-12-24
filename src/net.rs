@@ -71,6 +71,24 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> String {
     crate::store::hex(&mac.finalize().into_bytes())
 }
 
+/// "reason: message" of an answer that carries an error.
+fn refusal(answer: &Value) -> Result<String> {
+    let Some(error) = answer.get("error") else {
+        bail!("an answer without result or error");
+    };
+    let data = error.get("data").unwrap_or(&Value::Null);
+    let reason = data
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or("UNKNOWN");
+    let message = data
+        .get("message")
+        .or_else(|| error.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Ok(format!("{reason}: {message}"))
+}
+
 /// Ok(None) for {"trial": false} with the expected proof; Ok(Some(why)) for a refusal the owner can wait out or an
 /// answer from another device; Err for a malformed answer.
 pub fn judge(answer: &Value, proof: &str) -> Result<Option<String>> {
@@ -84,20 +102,7 @@ pub fn judge(answer: &Value, proof: &str) -> Result<Option<String>> {
             _ => bail!("unexpected answer of host.confirm_start: {result}"),
         };
     }
-    let Some(error) = answer.get("error") else {
-        bail!("an answer without result or error");
-    };
-    let data = error.get("data").unwrap_or(&Value::Null);
-    let reason = data
-        .get("reason")
-        .and_then(Value::as_str)
-        .unwrap_or("UNKNOWN");
-    let message = data
-        .get("message")
-        .or_else(|| error.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    Ok(Some(format!("{reason}: {message}")))
+    refusal(answer).map(Some)
 }
 
 /// Ok(None) when the mower took the call, Ok(Some(reason: message)) when it refused it.
@@ -105,20 +110,7 @@ pub fn judge_request(answer: &Value) -> Result<Option<String>> {
     if answer.get("result").is_some() {
         return Ok(None);
     }
-    let Some(error) = answer.get("error") else {
-        bail!("an answer without result or error");
-    };
-    let data = error.get("data").unwrap_or(&Value::Null);
-    let reason = data
-        .get("reason")
-        .and_then(Value::as_str)
-        .unwrap_or("UNKNOWN");
-    let message = data
-        .get("message")
-        .or_else(|| error.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    Ok(Some(format!("{reason}: {message}")))
+    refusal(answer).map(Some)
 }
 
 /// Whether the login is on by what LOGIN tells: from anyone not signed in the broker then takes only the anteroom.
