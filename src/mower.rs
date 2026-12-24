@@ -108,8 +108,6 @@ pub struct Ctx<'a> {
     pub log: &'a dyn Log,
     /// What this backup folder last wrote on the device.
     pub written: Written,
-    /// Codes of the offers the owner took.
-    pub taken: &'a [String],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,14 +159,12 @@ pub struct Backup {
     pub fingerprint: Vec<(String, String)>,
 }
 
-/// Stop ends the run before anything is written; Warn needs the owner to agree; Offer is a part the owner may take
-/// on top, asked for on its own with the text "<code>_ask" and left out unless taken. code is also the text key.
+/// Stop ends the run before anything is written; Warn needs the owner to agree. code is also the text key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Finding {
     Stop { code: String, details: String },
     Warn { code: String, details: String },
     Info { code: String, details: String },
-    Offer { code: String, details: String },
 }
 
 /// What will be written; made only by prepare(), kept by the frame and shown before write().
@@ -183,19 +179,11 @@ pub struct WritePlan {
     pub image: PathBuf,
     /// Of the prepared image; the read back is compared with it.
     pub sha256: String,
-    /// Further areas written in the same step, each from the start of its partition, which may be longer.
-    #[serde(default)]
-    pub also: Vec<WritePlan>,
 }
 
 impl WritePlan {
     pub fn fits(&self) -> bool {
         self.sectors > 0 && self.sectors == self.partition_sectors
-    }
-
-    /// The work images of this plan and of what it writes with it.
-    pub fn images(&self) -> impl Iterator<Item = &PathBuf> {
-        std::iter::once(&self.image).chain(self.also.iter().map(|more| &more.image))
     }
 }
 
@@ -266,8 +254,6 @@ pub struct Inputs {
     pub install_id: Secret<String>,
     /// Signed bundles (os, app, planner) and their .sig files for the inbox.
     pub bundles: Vec<Bundle>,
-    /// A signed kernel package of the release, for a mower that can take it.
-    pub kernel: Option<Bundle>,
     /// Where the OS comes from; the mower looks for its updates there. None when the release does not tell.
     pub channel: Option<Channel>,
 }
@@ -294,7 +280,6 @@ impl Inputs {
             setup_wifi_key: Secret::new(String::new()),
             install_id: Secret::new(String::new()),
             bundles: Vec::new(),
-            kernel: None,
             channel: None,
         }
     }
@@ -309,7 +294,7 @@ pub struct Bundle {
 impl Inputs {
     /// The bundles are still the bytes whose signatures were checked at the start.
     pub fn unchanged(&self) -> Result<()> {
-        for b in self.bundles.iter().chain(&self.kernel) {
+        for b in &self.bundles {
             anyhow::ensure!(
                 crate::store::sha256_file(&b.path)? == b.sha256,
                 "{} changed since its signature was checked",
@@ -395,8 +380,8 @@ pub trait Mower {
         inputs: &Inputs,
         ctx: &mut Ctx<'_>,
     ) -> Result<WritePlan>;
-    /// Writes plan.image into plan.partition and what plan.also lists, reads it back and restarts when the sha256
-    /// matches. Other areas an earlier install changed may go back to the backup first.
+    /// Writes plan.image into plan.partition, reads it back and restarts when the sha256 matches. Other areas changed
+    /// since the backup may go back to it first.
     async fn write(
         &self,
         dev: Self::Device,
@@ -407,26 +392,6 @@ pub trait Mower {
     async fn start_seen(&self) -> Result<StartSeen>;
     /// Checks that the backup belongs to this device, then writes back what this folder wrote.
     async fn back(&self, dev: Self::Device, backup: &Backup, ctx: &mut Ctx<'_>) -> Result<()>;
-
-    /// The code of the offer that brings a new kernel: taken, a trial start follows the first start, and the
-    /// details of the offer name the release the trial has to report.
-    fn kernel_offer(&self) -> Option<&'static str> {
-        None
-    }
-    /// Checks the host of this mower has to report ok in a start of the new kernel, beside the watchdog.
-    fn kernel_checks(&self) -> &'static [&'static str] {
-        &[]
-    }
-    /// After a passed trial start: the new kernel becomes the one the device starts, the old one its way out.
-    async fn write_kernel(
-        &self,
-        _dev: Self::Device,
-        _backup: &Backup,
-        _inputs: &Inputs,
-        _ctx: &mut Ctx<'_>,
-    ) -> Result<()> {
-        anyhow::bail!("this mower has no kernel of its own")
-    }
 }
 
 #[cfg(test)]
@@ -441,7 +406,6 @@ mod tests {
             partition_sectors,
             image: PathBuf::new(),
             sha256: String::new(),
-            also: Vec::new(),
         }
     }
 

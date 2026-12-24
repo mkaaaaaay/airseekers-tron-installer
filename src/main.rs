@@ -183,7 +183,7 @@ async fn page_run(shared: &Arc<Shared>, params: &Value) -> Result<bool, Note> {
         let half_written = Run::load(&args.store)
             .ok()
             .flatten()
-            .is_some_and(|run| run.half_written());
+            .is_some_and(|run| run.writing);
         owner.end(false, stopped(!half_written), &[]);
         Ok(false)
     };

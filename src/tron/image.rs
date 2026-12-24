@@ -160,11 +160,7 @@ pub fn check_target(table: &[Part], plan: &WritePlan) -> Result<()> {
         "{} is not where the partition table has it",
         plan.partition
     );
-    ensure!(
-        plan.sectors > 0 && plan.sectors <= plan.partition_sectors,
-        "the image does not fit {}",
-        plan.partition
-    );
+    ensure!(plan.fits(), "the image does not fit {}", plan.partition);
     let first = table.iter().map(|p| p.first_sector).min().unwrap_or(0);
     let end = plan.first_sector + plan.sectors;
     ensure!(
@@ -428,7 +424,6 @@ mod tests {
             partition_sectors: 30,
             image,
             sha256: format!("{:x}", Sha256::digest(&data)),
-            also: Vec::new(),
         };
         let disk = FileDisk::open(&flash, faults).unwrap();
         (dir, disk, plan, flash)
@@ -562,38 +557,5 @@ mod tests {
         };
         assert!(check_target(&odd, &wide).is_err());
         drop(disk);
-    }
-
-    #[tokio::test]
-    async fn a_kernel_fills_its_partition_from_the_start_only() {
-        let (dir, disk, _, flash) = setup(vec![]);
-        let itb: Vec<u8> = vec![0x5a; 4 * 512];
-        let plan = WritePlan {
-            partition: "recovery".into(),
-            first_sector: 90,
-            sectors: 4,
-            partition_sectors: 10,
-            image: dir.path().join("k.img"),
-            sha256: format!("{:x}", Sha256::digest(&itb)),
-            also: Vec::new(),
-        };
-        write_and_verify(
-            disk,
-            &table(),
-            &mut &itb[..],
-            &plan,
-            &Cancel::default(),
-            &Quiet,
-        )
-        .await
-        .unwrap();
-        let after = std::fs::read(flash).unwrap();
-        assert!(after[90 * 512..94 * 512].iter().all(|&x| x == 0x5a));
-        assert!(
-            after[..90 * 512]
-                .iter()
-                .chain(&after[94 * 512..])
-                .all(|&x| x == 0x11)
-        );
     }
 }

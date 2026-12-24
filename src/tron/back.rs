@@ -7,10 +7,10 @@ use crate::mower::{Backup, Cancel, Meter, Part, Progress, WritePlan};
 use crate::store::{Store, sha256_of};
 use anyhow::{Context, Result, ensure};
 
-/// Areas MowBite OS itself never writes; their sha256 ties a backup to one device. The installer writes boot and
-/// recovery when the owner takes the MowBite kernel.
+/// Areas an install leaves as they are; their sha256 ties a backup to one device. A kernel from the app goes into
+/// recovery.
 pub const FINGERPRINT: [&str; 4] = ["flash-start", "uboot", "boot", "recovery"];
-/// What the installer may have written on top of the system: left out of the proof once it wrote there.
+/// Where a MowBite kernel may lie: left out of the proof once this folder wrote the system.
 pub const KERNEL_AREAS: [&str; 2] = ["boot", "recovery"];
 
 /// The fingerprint of a finished backup: (area, sha256) from its file list.
@@ -97,7 +97,6 @@ pub fn plan(
         partition_sectors: sectors,
         image: store.path(&file)?,
         sha256: sha256.clone(),
-        also: Vec::new(),
     };
     Ok((plan, unpack(store, &file)?))
 }

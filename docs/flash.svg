@@ -14,7 +14,7 @@
       <text x="36" y="136">Loader, U-Boot, kernel and recovery.</text>
       <text x="36" y="155">They keep the USB mode reachable.</text>
     </g>
-    <text x="36" y="193" font-size="12" font-weight="600" fill="#4cbf72" letter-spacing="0.6">NEVER WRITTEN</text>
+    <text x="36" y="193" font-size="12" font-weight="600" fill="#4cbf72" letter-spacing="0.6">KEPT AS IN THE BACKUP</text>
   </g>
 
   <g>
@@ -25,7 +25,7 @@
       <text x="349" y="136">MowBite OS goes here, and the vendor</text>
       <text x="349" y="155">system from your backup on the way back.</text>
     </g>
-    <text x="349" y="193" font-size="12" font-weight="600" fill="#d4ac4a" letter-spacing="0.6">THE ONLY AREA WRITTEN</text>
+    <text x="349" y="193" font-size="12" font-weight="600" fill="#d4ac4a" letter-spacing="0.6">WRITTEN BY THE INSTALL</text>
   </g>
 
   <g>

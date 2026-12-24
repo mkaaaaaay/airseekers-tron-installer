@@ -11,7 +11,6 @@ pub mod fit;
 pub mod gpt;
 pub mod identity;
 pub mod image;
-pub mod kernel;
 pub mod module;
 pub mod pack;
 pub mod port;

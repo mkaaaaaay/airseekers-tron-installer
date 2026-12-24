@@ -20,9 +20,6 @@ use std::time::{Duration, Instant};
 const LOOK: Duration = Duration::from_secs(2);
 /// Longer than the trial period of the mower (10 min after its start, then back into USB mode) with its boot.
 const NETWORK_WAIT: Duration = Duration::from_secs(20 * 60);
-/// A trial start that has not answered after this hung before the watchdog of the new kernel runs: the owner switches
-/// the mower off and on, which starts the old kernel.
-const KERNEL_HANG: Duration = Duration::from_secs(5 * 60);
 /// A mower in its Wi-Fi answers within a minute of its restart (measured on a Tron). After this the owner hears what
 /// to check, and of the setup Wi-Fi the mower opens 3 min after a start without its Wi-Fi.
 const NOT_FOUND_HINT: Duration = Duration::from_secs(2 * 60);
@@ -110,10 +107,6 @@ pub trait Owner {
     }
     /// true only on an explicit yes.
     fn agree(&self, ask: &Ask) -> bool;
-    /// A part on offer: true only on an explicit yes; a no leaves it out and the run goes on.
-    fn offer(&self, ask: &Ask) -> bool {
-        self.agree(ask)
-    }
     /// why: what did not end or start. None when no answer can come; offer: what may be chosen beside going back.
     fn back(&self, why: &str, offer: Offer) -> Option<Back>;
     /// true when the owner plugged the cable in again and wants to go on.
@@ -179,10 +172,6 @@ pub trait FirstStart {
     }
     /// An address the owner read off the router, asked beside what the search finds.
     fn also_at(&self, _addr: IpAddr) {}
-    /// The kernel the mower runs, proven by it; Ok(Err(why)) while it does not answer so.
-    async fn kernel(&self) -> Result<std::result::Result<crate::net::KernelSeen, String>> {
-        Ok(Err("this frame asks no kernel".into()))
-    }
     /// Calls method on the mower reached last: Ok(None) taken, Ok(Some(why)) refused.
     async fn request(&self, _method: &str, _params: Value) -> Result<Option<String>> {
         anyhow::bail!("this frame calls nothing on the mower")
@@ -890,113 +879,6 @@ const FRAME: &[(&str, &str, &str)] = &[
         "Der Installer sucht Mäher mit MowBite OS in deinem Netz.",
         "The installer looks for mowers with MowBite OS on your network.",
     ),
-    ("frame.offer", "Angebot", "Offer"),
-    ("frame.answer_take", "Ja, mitnehmen", "Yes, take it"),
-    ("frame.answer_leave", "Nein, weglassen", "No, leave it out"),
-    (
-        "frame.kernel_probe",
-        "Der Mäher startet jetzt einmal zur Probe mit dem neuen Kern. Das dauert etwa eine Minute.",
-        "The mower now starts once on trial with the new kernel. This takes about a minute.",
-    ),
-    (
-        "frame.kernel_refused",
-        "Der Mäher hat den Probestart abgelehnt ({why}). Ist der Login eingeschaltet, starte den Probestart in der \
-         App oder schalte den Login kurz aus. Der Original-Kernel bleibt, MowBite OS läuft damit.",
-        "The mower refused the trial start ({why}). If the login is on, start the trial in the app or switch the \
-         login off for a moment. The original kernel stays, MowBite OS runs with it.",
-    ),
-    (
-        "frame.kernel_hang",
-        "Der Mäher meldet sich nicht. Halte die Ein-Taste lang, bis er aus ist, und schalte ihn wieder ein: er \
-         startet dann mit dem Original-Kernel.",
-        "The mower does not answer. Hold the power button until it is off and switch it on again: it then starts \
-         with the original kernel.",
-    ),
-    (
-        "frame.kernel_fell_back",
-        "Der Mäher kam mit dem Original-Kernel zurück: der neue Kern lief nicht. Der Original-Kernel bleibt.",
-        "The mower came back with the original kernel: the new kernel did not run. The original kernel stays.",
-    ),
-    (
-        "frame.kernel_checks_failed",
-        "Der neue Kern lief, aber es fehlt: {failed}. Der Original-Kernel bleibt; bitte melde das.",
-        "The new kernel ran, but this is missing: {failed}. The original kernel stays; please report it.",
-    ),
-    (
-        "frame.kernel_other_release",
-        "Statt des angebotenen Kerns {want} lief {seen}. Der Original-Kernel bleibt; bitte melde das.",
-        "Instead of the kernel on offer, {want}, {seen} ran. The original kernel stays; please report it.",
-    ),
-    (
-        "frame.kernel_not_back",
-        "Der Mäher meldet sich nicht mehr. Schalte ihn aus und wieder ein und starte den Installer erneut mit \
-         demselben Ordner.",
-        "The mower does not answer any more. Switch it off and on and start the installer again with the same \
-         folder.",
-    ),
-    (
-        "frame.kernel_usb",
-        "Der Probestart hat geklappt. Der Mäher geht jetzt in den USB-Modus, damit der neue Kern fest eingespielt \
-         wird. Das Kabel bleibt stecken.",
-        "The trial start passed. The mower now goes into USB mode for the new kernel to be written for good. Leave \
-         the cable in.",
-    ),
-    (
-        "frame.kernel_usb_refused",
-        "Der Mäher geht nicht in den USB-Modus ({why}). Er läuft weiter mit dem Original-Kernel; starte den \
-         Installer später erneut mit demselben Ordner.",
-        "The mower does not go into USB mode ({why}). It runs on with the original kernel; start the installer again \
-         later with the same folder.",
-    ),
-    (
-        "frame.kernel_usb_wait",
-        "Der Mäher ist noch nicht im USB-Modus. Steckt das Kabel noch?",
-        "The mower is not in USB mode yet. Is the cable still in?",
-    ),
-    (
-        "frame.kernel_usb_missed",
-        "Der Mäher hat innerhalb von 20 Minuten nicht in den USB-Modus gewechselt. Es wurde nichts geändert, der \
-         Original-Kernel bleibt erhalten. Prüfe das Kabel, starte den Mäher neu und führe den Installer danach erneut \
-         mit demselben Ordner aus.",
-        "The mower did not switch to USB mode within 20 minutes. Nothing was changed, the original kernel stays. \
-         Check the cable, restart the mower and then run the installer again with the same folder.",
-    ),
-    (
-        "frame.kernel_start",
-        "Der neue Kern ist eingespielt und geprüft. Der Mäher startet damit.",
-        "The new kernel is written and checked. The mower starts with it.",
-    ),
-    (
-        "frame.kernel_start_failed",
-        "Der neue Kern ist fest eingespielt, aber der Start damit ist nicht in Ordnung: {problem} Starte den \
-         Installer mit demselben Ordner erneut, dann prüft er noch einmal. Mit „Zurück“ schreibt er den Werksstand \
-         des Mähers zurück. Bitte melde das.",
-        "The new kernel is written for good, but the start with it is not in order: {problem} Start the installer \
-         again with the same folder and it checks once more. With \"Back\" it writes the factory state of the \
-         mower back. Please report it.",
-    ),
-    (
-        "frame.kernel_start_vendor",
-        "Der Mäher läuft mit dem Original-Kernel.",
-        "The mower runs with the original kernel.",
-    ),
-    (
-        "frame.kernel_start_missing",
-        "Es fehlt: {failed}.",
-        "This is missing: {failed}.",
-    ),
-    (
-        "frame.kernel_start_other",
-        "Statt des Kerns {want} läuft {seen}.",
-        "Instead of the kernel {want}, {seen} runs.",
-    ),
-    (
-        "frame.kernel_kept",
-        "Der Mäher läuft mit dem Original-Kernel. Was nur mit dem neuen Kern geht, zeigt die App als nicht \
-         verfügbar.",
-        "The mower runs with the original kernel. What works only with the new kernel the app shows as not \
-         available.",
-    ),
 ];
 
 /// The text of a step of the frame or of the mower module.
@@ -1007,33 +889,6 @@ pub fn step_text<'a>(texts: &[(&str, &'a str, &'a str)], code: &'a str) -> &'a s
 /// A text of the frame in the language of the installer.
 pub fn word(code: &str) -> &str {
     text_of(FRAME, code)
-}
-
-/// What is wrong with a kernel report that did not pass, for the owner: on trial the vendor kernel stays, once
-/// `written` the new kernel is the one the mower starts.
-fn kernel_problem(seen: &crate::net::KernelSeen, release: Option<&str>, written: bool) -> String {
-    let (vendor, other, missing) = if written {
-        (
-            "frame.kernel_start_vendor",
-            "frame.kernel_start_other",
-            "frame.kernel_start_missing",
-        )
-    } else {
-        (
-            "frame.kernel_fell_back",
-            "frame.kernel_other_release",
-            "frame.kernel_checks_failed",
-        )
-    };
-    if !seen.own {
-        word(vendor).to_owned()
-    } else if seen.failed.is_empty() {
-        word(other)
-            .replace("{want}", release.unwrap_or("-"))
-            .replace("{seen}", &seen.release)
-    } else {
-        word(missing).replace("{failed}", &seen.failed.join(", "))
-    }
 }
 
 /// The text of a code, or the code when the module has none.
@@ -1085,7 +940,6 @@ fn lines(texts: &[(&str, &str, &str)], findings: &[Finding]) -> Vec<String> {
                 Finding::Stop { code, details } => ("frame.stop", code, details),
                 Finding::Warn { code, details } => ("frame.warn", code, details),
                 Finding::Info { code, details } => ("frame.note", code, details),
-                Finding::Offer { code, details } => ("frame.offer", code, details),
             };
             let text = known(texts, code);
             if details.is_empty() {
@@ -1157,9 +1011,6 @@ pub async fn run<M: Mower, F: FirstStart>(
     };
     let log = FileLog::new(store);
     let mut waiting_since: Option<Instant> = None;
-    // When the mower was asked for USB mode, and whether the owner was told it is not there yet.
-    let mut usb_asked: Option<tokio::time::Instant> = None;
-    let mut usb_hinted = false;
     // Where the mower answered its first start.
     let mut found: Option<IpAddr> = None;
     // Whether the mower knows the channel of its updates.
@@ -1175,7 +1026,6 @@ pub async fn run<M: Mower, F: FirstStart>(
             return leave(&mut driver, owner);
         }
         let was = driver.run.step;
-        let taken = driver.run.taken.clone();
         let result = {
             let mut ctx = Ctx {
                 store,
@@ -1185,7 +1035,6 @@ pub async fn run<M: Mower, F: FirstStart>(
                 cancel,
                 log: &log,
                 written: driver.run.last_written(),
-                taken: &taken,
             };
             owner.at(driver.run.step);
             driver.step(&mut ctx, base, inputs).await
@@ -1278,147 +1127,7 @@ pub async fn run<M: Mower, F: FirstStart>(
                 }) {
                     return leave(&mut driver, owner);
                 }
-                // Each offer on its own, with its own text: no answer leaves it out.
-                let mut taken = Vec::new();
-                for finding in &findings {
-                    if let Finding::Offer { code, details } = finding {
-                        let what = text_of(texts, code);
-                        let ask_code = format!("{code}_ask");
-                        let ask = text_of(texts, &ask_code);
-                        if owner.offer(&Ask {
-                            findings: vec![if details.is_empty() {
-                                what.to_owned()
-                            } else {
-                                format!("{what} ({details})")
-                            }],
-                            text: ask.to_owned(),
-                            yes: word("frame.answer_take"),
-                            no: word("frame.answer_leave"),
-                        }) {
-                            log.info("offer_taken", code);
-                            taken.push(code.clone());
-                        }
-                    }
-                }
-                driver.agree_taking(taken)?;
-            }
-            Next::KernelProbe => {
-                owner.waits(word("frame.kernel_probe"));
-                if let Some(why) = first.request("host.kernel_probe", json!({})).await? {
-                    log.info("kernel_probe_refused", &why);
-                    owner.say(&word("frame.kernel_refused").replace("{why}", &why));
-                    driver.kernel_probed(false)?;
-                    continue;
-                }
-                log.info("kernel_probe", "asked");
-                let release = driver.kernel_release().map(str::to_owned);
-                let since = tokio::time::Instant::now();
-                let mut gone = false;
-                let mut hinted = false;
-                let passed = loop {
-                    match first.kernel().await? {
-                        Ok(mut seen) if gone => {
-                            seen.require(mower.kernel_checks());
-                            log.info(
-                                "kernel_probe_seen",
-                                &format!(
-                                    "{} own {} failed {:?}",
-                                    seen.release, seen.own, seen.failed
-                                ),
-                            );
-                            let passed = seen.passed(release.as_deref());
-                            if !passed {
-                                owner.say(&kernel_problem(&seen, release.as_deref(), false));
-                            }
-                            break passed;
-                        }
-                        // Still the start before the trial: it restarts a few seconds after its answer.
-                        Ok(_) => {}
-                        Err(why) => {
-                            gone = true;
-                            log.info("kernel_probe_wait", &why);
-                        }
-                    }
-                    let waited = since.elapsed();
-                    if waited >= KERNEL_HANG && !hinted {
-                        owner.waits(word("frame.kernel_hang"));
-                        hinted = true;
-                    }
-                    if waited >= NETWORK_WAIT {
-                        owner.end(false, word("frame.kernel_not_back"), &[]);
-                        return Ok(false);
-                    }
-                    tokio::time::sleep(LOOK).await;
-                };
-                driver.kernel_probed(passed)?;
-            }
-            Next::UsbMode => {
-                let asked = match usb_asked {
-                    Some(asked) => asked,
-                    None => {
-                        owner.waits(word("frame.kernel_usb"));
-                        if let Some(why) = first.request("host.usb_mode", json!({})).await? {
-                            log.info("usb_mode_refused", &why);
-                            owner.end(
-                                false,
-                                &word("frame.kernel_usb_refused").replace("{why}", &why),
-                                &[],
-                            );
-                            return Ok(false);
-                        }
-                        *usb_asked.insert(tokio::time::Instant::now())
-                    }
-                };
-                if !usb_hinted && asked.elapsed() >= NOT_FOUND_HINT {
-                    owner.waits(word("frame.kernel_usb_wait"));
-                    usb_hinted = true;
-                }
-                // Nothing of the kernel is written before the mower is on USB: the vendor kernel stays.
-                if asked.elapsed() >= NETWORK_WAIT {
-                    log.info("usb_mode_missed", &format!("{} s", NETWORK_WAIT.as_secs()));
-                    owner.end(false, word("frame.kernel_usb_missed"), &[]);
-                    return Ok(false);
-                }
-                tokio::time::sleep(LOOK).await;
-            }
-            Next::KernelNetwork => {
-                owner.waits(word("frame.kernel_start"));
-                let release = driver.kernel_release().map(str::to_owned);
-                let since = tokio::time::Instant::now();
-                loop {
-                    match first.kernel().await? {
-                        Ok(mut seen) => {
-                            seen.require(mower.kernel_checks());
-                            log.info(
-                                "kernel_start_seen",
-                                &format!(
-                                    "{} own {} failed {:?}",
-                                    seen.release, seen.own, seen.failed
-                                ),
-                            );
-                            // The kernel is written: a start that is not in order is no finished install. The
-                            // run stays at this step, so the next start of the installer looks again.
-                            if !seen.passed(release.as_deref()) {
-                                let problem = kernel_problem(&seen, release.as_deref(), true);
-                                owner.end(
-                                    false,
-                                    &word("frame.kernel_start_failed")
-                                        .replace("{problem}", &problem),
-                                    &[],
-                                );
-                                return Ok(false);
-                            }
-                            break;
-                        }
-                        Err(why) => log.info("kernel_start_wait", &why),
-                    }
-                    if since.elapsed() >= NETWORK_WAIT {
-                        owner.end(false, word("frame.kernel_not_back"), &[]);
-                        return Ok(false);
-                    }
-                    tokio::time::sleep(LOOK).await;
-                }
-                driver.kernel_started()?;
+                driver.agree()?;
             }
             Next::WriteOrBack => {
                 let chosen = owner.back(
@@ -1590,9 +1299,6 @@ pub async fn run<M: Mower, F: FirstStart>(
                         word("frame.done_install").to_owned()
                     }
                 };
-                if driver.run.kernel_kept {
-                    more.push(word("frame.kernel_kept").to_owned());
-                }
                 if goal.installs() {
                     // Again when the first try failed or an earlier start of the installer made it.
                     told = told || tell_channel(first, inputs.channel, &log).await;
@@ -1789,340 +1495,6 @@ mod tests {
             self.1.set(Some(addr));
             self.0.borrow_mut().clear();
         }
-    }
-
-    /// A mower that starts at once and then answers the kernel questions in turn; host.kernel_probe is answered with
-    /// `probe` and takes the fake off USB, host.usb_mode brings it back.
-    struct KernelFirst<'a> {
-        fake: &'a Fake,
-        probe: Option<String>,
-        reports: RefCell<Vec<std::result::Result<crate::net::KernelSeen, String>>>,
-        requests: RefCell<Vec<String>>,
-    }
-
-    impl FirstStart for KernelFirst<'_> {
-        async fn confirm(&self) -> Result<Option<String>> {
-            Ok(None)
-        }
-        async fn kernel(&self) -> Result<std::result::Result<crate::net::KernelSeen, String>> {
-            let mut left = self.reports.borrow_mut();
-            Ok(if left.is_empty() {
-                Err("no answer".into())
-            } else {
-                left.remove(0)
-            })
-        }
-        async fn request(&self, method: &str, _: Value) -> Result<Option<String>> {
-            self.requests.borrow_mut().push(method.to_owned());
-            match method {
-                "host.kernel_probe" => *self.fake.absent.borrow_mut() = self.probe.is_none(),
-                "host.usb_mode" => *self.fake.absent.borrow_mut() = false,
-                _ => {}
-            }
-            Ok(if method == "host.kernel_probe" {
-                self.probe.clone()
-            } else {
-                None
-            })
-        }
-    }
-
-    fn seen(own: bool, failed: &[&str]) -> std::result::Result<crate::net::KernelSeen, String> {
-        Ok(crate::net::KernelSeen {
-            release: if own {
-                "6.12.69-10-mowbite"
-            } else {
-                "5.10.209"
-            }
-            .into(),
-            own,
-            failed: failed.iter().map(|f| f.to_string()).collect(),
-            checked: vec!["fake_check".into(), "watchdog".into()],
-        })
-    }
-
-    /// An owner who agrees to the write and answers the offer with `take`.
-    struct Offered(Script, bool);
-
-    impl Owner for Offered {
-        fn say(&self, text: &str) {
-            self.0.say(text)
-        }
-        fn agree(&self, ask: &Ask) -> bool {
-            self.0.agree(ask)
-        }
-        fn offer(&self, ask: &Ask) -> bool {
-            self.0.say(&ask.text);
-            self.1
-        }
-        fn back(&self, why: &str, offer: Offer) -> Option<Back> {
-            self.0.back(why, offer)
-        }
-        fn end(&self, ok: bool, text: &str, more: &[String]) {
-            self.0.end(ok, text, more)
-        }
-        fn again(&self) -> bool {
-            self.0.again()
-        }
-    }
-
-    async fn kernel_run(take: bool, first: &KernelFirst<'_>, w: &mut World) -> (bool, Offered) {
-        *first.fake.findings.borrow_mut() = vec![Finding::Offer {
-            code: "fake.kernel".into(),
-            details: "6.12.69-10-mowbite".into(),
-        }];
-        let owner = Offered(Script::agreeing(), take);
-        let ok = run(
-            first.fake,
-            &mut w.store,
-            &w.work,
-            &w.tables,
-            &w.base,
-            &mut w.inputs,
-            Goal::Install,
-            first,
-            &owner,
-            &Bar::new(&[]),
-            &w.cancel,
-            &mut Gast,
-        )
-        .await
-        .unwrap();
-        (ok, owner)
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_taken_kernel_is_tried_then_written_in_a_second_usb_session() {
-        let mut w = World::new();
-        let fake = Fake::default();
-        let first = KernelFirst {
-            fake: &fake,
-            probe: None,
-            // The start before the trial, gone while it restarts, the trial, then the kernel on boot.
-            reports: RefCell::new(vec![
-                seen(false, &[]),
-                Err("gone".into()),
-                seen(true, &[]),
-                seen(true, &[]),
-            ]),
-            requests: RefCell::default(),
-        };
-        let (ok, _) = kernel_run(true, &first, &mut w).await;
-        assert!(ok);
-        assert_eq!(
-            *first.requests.borrow(),
-            ["host.kernel_probe", "host.usb_mode"]
-        );
-        assert_eq!((fake.ran("write"), fake.ran("write_kernel")), (1, 1));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_left_out_failed_or_refused_trial_keeps_the_vendor_kernel() {
-        // Left out: no trial, no second session.
-        let mut w = World::new();
-        let fake = Fake::default();
-        let first = KernelFirst {
-            fake: &fake,
-            probe: None,
-            reports: RefCell::default(),
-            requests: RefCell::default(),
-        };
-        let (ok, _) = kernel_run(false, &first, &mut w).await;
-        assert!(ok);
-        assert!(first.requests.borrow().is_empty());
-        assert_eq!(fake.ran("write_kernel"), 0);
-
-        // The trial came back with the vendor kernel.
-        let mut w = World::new();
-        let fake = Fake::default();
-        let first = KernelFirst {
-            fake: &fake,
-            probe: None,
-            reports: RefCell::new(vec![Err("gone".into()), seen(false, &[])]),
-            requests: RefCell::default(),
-        };
-        let (ok, owner) = kernel_run(true, &first, &mut w).await;
-        assert!(ok);
-        assert_eq!(*first.requests.borrow(), ["host.kernel_probe"]);
-        assert_eq!(fake.ran("write_kernel"), 0);
-        assert!(
-            owner
-                .0
-                .ended
-                .borrow()
-                .iter()
-                .any(|t| t == word("frame.kernel_kept"))
-        );
-
-        // The kernel of another release came up: not the one on offer.
-        let mut w = World::new();
-        let fake = Fake::default();
-        let mut other = seen(true, &[]).unwrap();
-        other.release = "6.12.69-9-mowbite".into();
-        let first = KernelFirst {
-            fake: &fake,
-            probe: None,
-            reports: RefCell::new(vec![Err("gone".into()), Ok(other)]),
-            requests: RefCell::default(),
-        };
-        let (ok, owner) = kernel_run(true, &first, &mut w).await;
-        assert!(ok);
-        assert_eq!(fake.ran("write_kernel"), 0);
-        assert!(
-            owner
-                .0
-                .said
-                .borrow()
-                .iter()
-                .any(|t| t.contains("6.12.69-9-mowbite"))
-        );
-
-        // Refused, as with the login on.
-        let mut w = World::new();
-        let fake = Fake::default();
-        let first = KernelFirst {
-            fake: &fake,
-            probe: Some("UNAUTHORIZED: login".into()),
-            reports: RefCell::default(),
-            requests: RefCell::default(),
-        };
-        let (ok, owner) = kernel_run(true, &first, &mut w).await;
-        assert!(ok);
-        assert_eq!(fake.ran("write_kernel"), 0);
-        assert!(
-            owner
-                .0
-                .said
-                .borrow()
-                .iter()
-                .any(|t| t.contains("UNAUTHORIZED: login"))
-        );
-    }
-
-    /// As KernelFirst, but the mower never arrives in USB mode after host.usb_mode.
-    struct NoUsb<'a>(KernelFirst<'a>);
-
-    impl FirstStart for NoUsb<'_> {
-        async fn confirm(&self) -> Result<Option<String>> {
-            self.0.confirm().await
-        }
-        async fn kernel(&self) -> Result<std::result::Result<crate::net::KernelSeen, String>> {
-            self.0.kernel().await
-        }
-        async fn request(&self, method: &str, params: Value) -> Result<Option<String>> {
-            let answer = self.0.request(method, params).await;
-            if method == "host.usb_mode" {
-                *self.0.fake.absent.borrow_mut() = true;
-            }
-            answer
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn usb_mode_never_reached_ends_the_run_with_the_vendor_kernel() {
-        let mut w = World::new();
-        let fake = Fake::default();
-        *fake.findings.borrow_mut() = vec![Finding::Offer {
-            code: "fake.kernel".into(),
-            details: "6.12.69-10-mowbite".into(),
-        }];
-        let first = NoUsb(KernelFirst {
-            fake: &fake,
-            probe: None,
-            reports: RefCell::new(vec![seen(false, &[]), Err("gone".into()), seen(true, &[])]),
-            requests: RefCell::default(),
-        });
-        let owner = Offered(Script::agreeing(), true);
-        let ok = run(
-            &fake,
-            &mut w.store,
-            &w.work,
-            &w.tables,
-            &w.base,
-            &mut w.inputs,
-            Goal::Install,
-            &first,
-            &owner,
-            &Bar::new(&[]),
-            &w.cancel,
-            &mut Gast,
-        )
-        .await
-        .unwrap();
-        assert!(!ok);
-        assert_eq!(fake.ran("write_kernel"), 0);
-        assert_eq!(
-            *owner.0.ended.borrow(),
-            [word("frame.kernel_usb_missed").to_owned()]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_start_not_in_order_after_the_kernel_write_is_no_finished_install() {
-        let mut other = seen(true, &[]).unwrap();
-        other.release = "6.12.69-9-mowbite".into();
-        for (after_write, text) in [
-            (seen(false, &[]), "frame.kernel_start_vendor"),
-            (seen(true, &["x"]), "frame.kernel_start_missing"),
-            (Ok(other), "frame.kernel_start_other"),
-        ] {
-            let mut w = World::new();
-            let fake = Fake::default();
-            let first = KernelFirst {
-                fake: &fake,
-                probe: None,
-                reports: RefCell::new(vec![
-                    seen(false, &[]),
-                    Err("gone".into()),
-                    seen(true, &[]),
-                    after_write,
-                ]),
-                requests: RefCell::default(),
-            };
-            let (ok, owner) = kernel_run(true, &first, &mut w).await;
-            assert!(!ok, "{text}");
-            assert_eq!(fake.ran("write_kernel"), 1);
-            {
-                let ended = owner.0.ended.borrow();
-                let start = word(text).split('{').next().unwrap();
-                assert!(ended.iter().any(|t| t.contains(start)), "{ended:?}");
-                let stays = word("frame.kernel_fell_back").rsplit(". ").next().unwrap();
-                let said = owner.0.said.borrow();
-                assert!(
-                    !ended.iter().chain(said.iter()).any(|t| t.contains(stays)),
-                    "{stays}"
-                );
-            }
-            // The next start of the installer looks at the mower again, and a good start ends the install.
-            let first = KernelFirst {
-                fake: &fake,
-                probe: None,
-                reports: RefCell::new(vec![seen(true, &[])]),
-                requests: RefCell::default(),
-            };
-            let (ok, _) = kernel_run(true, &first, &mut w).await;
-            assert!(ok, "{text}");
-            assert_eq!((fake.ran("write"), fake.ran("write_kernel")), (1, 1));
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_trial_that_leaves_out_a_check_of_the_mower_keeps_the_vendor_kernel() {
-        let mut w = World::new();
-        let fake = Fake::default();
-        let mut lacking = seen(true, &[]).unwrap();
-        lacking.checked = vec!["watchdog".into()];
-        let first = KernelFirst {
-            fake: &fake,
-            probe: None,
-            reports: RefCell::new(vec![Err("gone".into()), Ok(lacking)]),
-            requests: RefCell::default(),
-        };
-        let (ok, owner) = kernel_run(true, &first, &mut w).await;
-        assert!(ok);
-        assert_eq!(fake.ran("write_kernel"), 0);
-        let said = owner.0.said.borrow();
-        assert!(said.iter().any(|t| t.contains("fake_check")), "{said:?}");
     }
 
     /// Another Wi-Fi when asked; an install after a check goes on with the inputs of the world.

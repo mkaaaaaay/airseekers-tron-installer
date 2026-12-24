@@ -18,8 +18,7 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = ".run.json";
 /// The backup described, in the store.
 pub const BACKUP_FILE: &str = "backup.json";
-/// 2: wrote and left_usb; 3: taken, kernel_writing and kernel_kept; 4: went_back. An older file reads with them
-/// empty, went_back as far as its goal tells.
+/// 2: wrote and left_usb; 4: went_back. An older file reads with them empty, went_back as far as its goal tells.
 const VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,12 +64,6 @@ pub enum Step {
     Prepare,
     Write,
     FirstStart,
-    /// The mower starts the new kernel once from its spare partition; any later start is the old one again.
-    KernelProbe,
-    /// After a passed trial: the mower back on USB, the new kernel written as the one it starts.
-    KernelWrite,
-    /// The mower starts with the new kernel; the frame checks that it runs.
-    KernelStart,
     Done,
     /// A check found a reason not to write; the backup stays. A new start checks again.
     Stopped,
@@ -98,15 +91,6 @@ pub struct Run {
     /// After the restart the mower was gone from USB once; only coming back after that is a failed start.
     #[serde(default)]
     pub left_usb: bool,
-    /// Codes of the offers the owner took before the write.
-    #[serde(default)]
-    pub taken: Vec<String>,
-    /// The kernel areas may be half written: set before write_kernel, cleared once it read them back.
-    #[serde(default)]
-    pub kernel_writing: bool,
-    /// The trial start of the new kernel did not pass: the old kernel stays.
-    #[serde(default)]
-    pub kernel_kept: bool,
     /// This install writes over MowBite OS.
     #[serde(default)]
     pub repairs: bool,
@@ -121,11 +105,6 @@ struct Described {
 }
 
 impl Run {
-    /// A write of the system or of the kernel began and did not finish.
-    pub fn half_written(&self) -> bool {
-        self.writing || self.kernel_writing
-    }
-
     /// What this folder last wrote on the device.
     pub fn last_written(&self) -> Written {
         match (self.writing, self.wrote, self.went_back) {
@@ -150,9 +129,6 @@ impl Run {
             wrote: false,
             went_back: false,
             left_usb: false,
-            taken: Vec::new(),
-            kernel_writing: false,
-            kernel_kept: false,
             repairs: false,
         }
     }
@@ -236,10 +212,6 @@ impl Run {
             self.step = Step::Write;
             return self;
         }
-        if self.kernel_writing && goal == Goal::Install {
-            self.step = Step::KernelWrite;
-            return self;
-        }
         if self.goal != goal || matches!(self.step, Step::Done | Step::Stopped) {
             self.goal = goal;
             self.step = Step::Connect;
@@ -247,21 +219,16 @@ impl Run {
             self.discard_plan();
             return self;
         }
-        if !matches!(
-            self.step,
-            Step::FirstStart | Step::KernelProbe | Step::KernelWrite | Step::KernelStart
-        ) {
+        if self.step != Step::FirstStart {
             self.step = Step::Connect;
         }
         self
     }
 
-    /// The prepared images hold the Wi-Fi keys: gone once no write needs them any more.
+    /// The prepared image holds the Wi-Fi keys: gone once no write needs them any more.
     fn discard_plan(&mut self) {
         if let Some(plan) = self.plan.take() {
-            for image in plan.images() {
-                let _ = std::fs::remove_file(image);
-            }
+            let _ = std::fs::remove_file(plan.image);
         }
     }
 }
@@ -283,12 +250,6 @@ pub enum Next {
     SwitchOffAndOn,
     /// The mower left USB mode: the frame finds it on the network and confirms its start.
     Network,
-    /// The frame asks the mower for the trial start of its new kernel and tells kernel_probed what came back.
-    KernelProbe,
-    /// The frame asks the mower to go into USB mode, for the kernel to be written; then steps on.
-    UsbMode,
-    /// The frame finds the mower on the network and tells kernel_started which kernel it runs.
-    KernelNetwork,
     Stopped(Vec<Finding>),
     /// check: backup and checks are done, nothing was written; the findings for the owner.
     Checked(Vec<Finding>),
@@ -424,9 +385,6 @@ impl<'m, M: Mower> Driver<'m, M> {
                 self.write(ctx).await
             }
             Step::FirstStart => Ok(Next::Network),
-            Step::KernelProbe => Ok(Next::KernelProbe),
-            Step::KernelWrite => self.write_kernel(ctx, inputs).await,
-            Step::KernelStart => Ok(Next::KernelNetwork),
             Step::Done => Ok(Next::Done),
             Step::Stopped => Ok(Next::Stopped(self.run.findings.clone())),
         }
@@ -507,57 +465,8 @@ impl<'m, M: Mower> Driver<'m, M> {
         }
     }
 
-    /// Opens the mower once it is back on USB, the same one as before, and writes its new kernel.
-    async fn write_kernel(&mut self, ctx: &mut Ctx<'_>, inputs: &Inputs) -> Result<Next> {
-        let dev = match self.dev.take() {
-            Some(dev) => dev,
-            None => {
-                let Some(found) = self.mower.detect().await? else {
-                    return Ok(Next::UsbMode);
-                };
-                if found.needs_driver {
-                    return Ok(Next::UsbDriver);
-                }
-                let (dev, identity) = self.mower.open(&found, ctx).await?;
-                let known = self
-                    .run
-                    .identity
-                    .as_ref()
-                    .context("the mower is known at Connect")?;
-                if known.serial_hash != identity.serial_hash || known.table != identity.table {
-                    bail!("frame.other_mower");
-                }
-                dev
-            }
-        };
-        let backup = self.run.backup.clone().context("made at Backup")?;
-        let was_writing = self.run.kernel_writing;
-        self.run.kernel_writing = true;
-        self.run.save(&self.root)?;
-        match self.mower.write_kernel(dev, &backup, inputs, ctx).await {
-            Ok(()) => self.kernel_written(Next::Go),
-            Err(e) if e.downcast_ref::<WrittenNotRestarted>().is_some() => {
-                self.kernel_written(Next::SwitchOffAndOn)
-            }
-            Err(e) if e.downcast_ref::<NothingWritten>().is_some() => {
-                self.run.kernel_writing = was_writing;
-                self.run.save(&self.root)?;
-                Err(e)
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    fn kernel_written(&mut self, next: Next) -> Result<Next> {
-        self.run.kernel_writing = false;
-        self.run.left_usb = false;
-        self.to(Step::KernelStart)?;
-        Ok(next)
-    }
-
     fn written(&mut self, after: Step) -> Result<()> {
         self.run.writing = false;
-        self.run.kernel_writing = false;
         self.run.wrote = true;
         self.run.went_back = self.run.goal == Goal::Back;
         self.run.left_usb = false;
@@ -582,36 +491,9 @@ impl<'m, M: Mower> Driver<'m, M> {
 
     /// The owner agreed to the write.
     pub fn agree(&mut self) -> Result<()> {
-        self.agree_taking(Vec::new())
-    }
-
-    /// The release of the new kernel when the owner took the kernel offer.
-    pub fn kernel_release(&self) -> Option<&str> {
-        let code = self.mower.kernel_offer()?;
-        if !self.run.taken.iter().any(|c| c == code) {
-            return None;
-        }
-        self.run.findings.iter().find_map(|f| match f {
-            Finding::Offer { code: c, details } if c == code => Some(details.as_str()),
-            _ => None,
-        })
-    }
-
-    /// The owner agreed to the write and took these offers of the checks.
-    pub fn agree_taking(&mut self, taken: Vec<String>) -> Result<()> {
         if self.run.step != Step::Agree {
             bail!("nothing to agree to now");
         }
-        for code in &taken {
-            ensure!(
-                self.run
-                    .findings
-                    .iter()
-                    .any(|f| matches!(f, Finding::Offer { code: c, .. } if c == code)),
-                "{code} was not offered"
-            );
-        }
-        self.run.taken = taken;
         self.to(Step::Prepare)
     }
 
@@ -637,7 +519,7 @@ impl<'m, M: Mower> Driver<'m, M> {
         !self.run.writing
             && matches!(
                 self.run.step,
-                Step::Connect | Step::Backup | Step::Check | Step::Write | Step::KernelWrite
+                Step::Connect | Step::Backup | Step::Check | Step::Write
             )
     }
 
@@ -647,15 +529,12 @@ impl<'m, M: Mower> Driver<'m, M> {
             bail!("the system on the device is not complete: write again or go back");
         }
         self.dev = None;
-        if self.run.step == Step::KernelWrite {
-            return Ok(());
-        }
         self.to(Step::Connect)
     }
 
     /// The frame ends the run: without writing the prepared image goes. Ok(true) when nothing was written.
     pub fn leave(&mut self) -> Result<bool> {
-        if self.run.half_written() {
+        if self.run.writing {
             return Ok(false);
         }
         self.run.discard_plan();
@@ -678,31 +557,6 @@ impl<'m, M: Mower> Driver<'m, M> {
     pub fn started(&mut self) -> Result<()> {
         if self.run.step != Step::FirstStart {
             bail!("no first start to confirm now");
-        }
-        if self.run.goal == Goal::Install && self.kernel_release().is_some() {
-            return self.to(Step::KernelProbe);
-        }
-        self.to(Step::Done)
-    }
-
-    /// The trial start came back: passed with the new kernel running and its checks good, else the old kernel
-    /// stays and the run ends there.
-    pub fn kernel_probed(&mut self, passed: bool) -> Result<()> {
-        if self.run.step != Step::KernelProbe {
-            bail!("no trial start now");
-        }
-        if passed {
-            self.run.left_usb = false;
-            return self.to(Step::KernelWrite);
-        }
-        self.run.kernel_kept = true;
-        self.to(Step::Done)
-    }
-
-    /// The frame saw the mower run its new kernel after the write.
-    pub fn kernel_started(&mut self) -> Result<()> {
-        if self.run.step != Step::KernelStart {
-            bail!("no kernel start to confirm now");
         }
         self.to(Step::Done)
     }
@@ -825,9 +679,9 @@ mod tests {
         assert_eq!(fake.ran("write"), 1);
     }
 
-    // They stay after a failed write for writing again, and go with the choice of the way back or a finished write.
+    // It stays after a failed write for writing again, and goes with the choice of the way back or a finished write.
     #[tokio::test]
-    async fn prepared_images_go_once_nothing_writes_them() {
+    async fn a_prepared_image_goes_once_nothing_writes_it() {
         let mut w = World::new();
         let fake = Fake::default();
         *fake.fail_write.borrow_mut() = true;
@@ -837,7 +691,7 @@ mod tests {
         let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
         assert!(w.after_yes(&mut d).await.is_err());
         assert!(!d.leave().unwrap());
-        assert_eq!(images(), 2);
+        assert_eq!(images(), 1);
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
         d.choose(true).unwrap();
         assert_eq!(images(), 0);
@@ -892,37 +746,6 @@ mod tests {
         let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
         assert_eq!(w.after_yes(&mut d).await.unwrap(), Next::WriteOrBack);
         assert_eq!(fake.ran("write"), 2);
-    }
-
-    #[tokio::test]
-    async fn nothing_written_again_keeps_a_half_written_kernel() {
-        let mut w = World::new();
-        let fake = Fake::default();
-        *fake.findings.borrow_mut() = vec![Finding::Offer {
-            code: "fake.kernel".into(),
-            details: "6.12.69-10-mowbite".into(),
-        }];
-        let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
-        assert!(matches!(
-            w.until_asked(&mut d).await.unwrap(),
-            Next::Agree(_)
-        ));
-        d.agree_taking(vec!["fake.kernel".into()]).unwrap();
-        assert_eq!(w.until_asked(&mut d).await.unwrap(), Next::Network);
-        d.started().unwrap();
-        d.kernel_probed(true).unwrap();
-        *fake.kernel_error.borrow_mut() = Some(anyhow::anyhow!("cut off"));
-        assert!(w.until_asked(&mut d).await.is_err());
-        assert!(d.run.kernel_writing);
-        *fake.kernel_error.borrow_mut() =
-            Some(anyhow::anyhow!("cancelled").context(NothingWritten));
-        assert!(w.until_asked(&mut d).await.is_err());
-        assert!(d.run.kernel_writing);
-        assert!(!d.leave().unwrap());
-        drop(d);
-        assert!(Run::load(&w.root()).unwrap().unwrap().half_written());
-        let d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
-        assert_eq!(d.run.step, Step::KernelWrite);
     }
 
     #[tokio::test]
@@ -1010,6 +833,13 @@ mod tests {
         std::fs::write(Run::path(dir.path()), run.to_string()).unwrap();
         let read = Run::load(dir.path()).unwrap().unwrap();
         assert_eq!((read.version, read.wrote), (VERSION, false));
+        // Installers up to 0.4.0 kept what they did with a kernel.
+        run["version"] = 4.into();
+        run["taken"] = serde_json::json!([]);
+        run["kernel_writing"] = false.into();
+        run["kernel_kept"] = false.into();
+        std::fs::write(Run::path(dir.path()), run.to_string()).unwrap();
+        assert!(Run::load(dir.path()).is_ok());
         run["version"] = (VERSION + 1).into();
         std::fs::write(Run::path(dir.path()), run.to_string()).unwrap();
         assert!(Run::load(dir.path()).is_err());

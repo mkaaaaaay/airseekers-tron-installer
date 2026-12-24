@@ -67,7 +67,7 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 | --- | --- |
 | **Backup first** | Reads the whole flash of the mower before anything else. The system and every area the mower starts from are read a second time and compared by sha256. |
 | **Checks before writing** | Partition table, vendor version, kernel, the parts MowBite OS needs from the vendor system and the firmware of the boards. A check that fails ends the run before the first write. |
-| **One write** | MowBite OS goes into the system partition only. It is read back and compared before the mower restarts. The boot area is never written. |
+| **One write** | MowBite OS goes into the system partition only. It is read back and compared before the mower restarts. The loader is never written. |
 | **Signed files** | Downloads the newest release from [mowbite-releases](https://github.com/mkaaaaaay/mowbite-releases) and checks every file against keys built into the installer. |
 | **First start without the internet** | The mower joins your Wi-Fi and installs the OS, the planner and the app from what the installer gave it. |
 | **A dry run** | Back up and check only (`check`) makes the backup and runs every check, then ends without writing anything to the mower. |
@@ -170,7 +170,8 @@ permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig
    board firmware gets a clear warning first. Firmware older than MowBite OS knows stops the run, update the vendor
    system in the Airseekers app first.
 5. **Writes MowBite OS** into the system partition only, reads it back and restarts the mower when both match. The
-   boot area is never written.
+   loader is never written. If an update in the app has put the kernel of MowBite on the mower, a repair first puts
+   the original kernel from your backup back.
 6. **First start**: the mower joins your Wi-Fi and installs the OS, the planner and the app from what the installer
    gave it, without the internet. The installer finds it in your network and confirms the start. If the Wi-Fi does not
    work, the mower opens a setup Wi-Fi of its own. Its name and key are on a sheet in the backup folder. Installed from
@@ -182,17 +183,17 @@ permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig
 
 ## Safety and your data
 
-![Start areas and everything else are only read, the system partition is the only area written](docs/flash.svg)
+![The start areas stay as in the backup, MowBite OS goes into the system partition, everything else is only read](docs/flash.svg)
 
-The installer never writes the areas the Tron starts from, so the USB mode it uses stays reachable. The backup holds
-the start areas and the system area twice. The worst case is a system area written only in part, for example when the
-cable comes off while writing: start the installer again with the same backup folder, it offers to write again or to
-go back.
+The installer never writes the loader, so the USB mode it uses stays reachable. The kernel areas only ever get back
+what your backup holds, when an update in the app has put the kernel of MowBite there. The backup holds the start
+areas and the system area twice. The worst case is an area written only in part, for example when the cable comes off
+while writing: start the installer again with the same backup folder, it offers to write again or to go back.
 
 - **Keep the backup to yourself.** It holds the whole flash of your mower with its keys and your Wi-Fi. Do not share
   it, and keep it until you are sure you will not go back.
-- The installer writes only into the system partition, and only after the backup and all checks passed. A check that
-  fails ends the run before the first write.
+- The installer writes only after the backup and all checks passed. A check that fails ends the run before the first
+  write.
 - It never sends a drive or blade command. The new system starts with the hardware off until the setup in the app.
 - Everything it installs is checked against keys built into the installer. Unsigned or changed files are refused.
 - Nothing of the vendor is downloaded or shared: the parts the new system needs come from your own backup.
@@ -240,9 +241,9 @@ Choose "Write the original system back" on the page, or in a terminal:
 mowbite-installer back <backup folder>
 ```
 
-It writes the system partition from your backup, after checking that the backup belongs to this mower. Connect
-the Tron as for the installation. Writing the vendor system back has been tested on Linux. Should it fail on Windows,
-write it back from a Linux PC.
+It writes the system partition from your backup, and the kernel areas if an update changed them, after checking that
+the backup belongs to this mower. Connect the Tron as for the installation. Writing the vendor system back has been
+tested on Linux. Should it fail on Windows, write it back from a Linux PC.
 
 To install MowBite OS again later, choose a new, empty backup folder: once the vendor system has started, this backup
 no longer matches the mower.

@@ -55,10 +55,8 @@ pub struct Fake {
     pub write_error: RefCell<Option<anyhow::Error>>,
     /// detect finds the mower without its driver until install_usb_driver ran.
     pub no_driver: RefCell<bool>,
-    /// Where prepare leaves its image, with a second one beside it; nowhere when empty.
+    /// Where prepare leaves its image; nowhere when empty.
     pub image: RefCell<PathBuf>,
-    /// The error the next write of the kernel ends with.
-    pub kernel_error: RefCell<Option<anyhow::Error>>,
     pub runs_mowbite: Cell<bool>,
     /// What each check was told the folder wrote last.
     pub told_written: RefCell<Vec<Written>>,
@@ -148,22 +146,16 @@ impl Mower for Fake {
         _: &mut Ctx<'_>,
     ) -> Result<WritePlan> {
         self.calls.borrow_mut().push("prepare");
-        let mut plan = WritePlan {
+        let plan = WritePlan {
             partition: "rootfs".into(),
             first_sector: 100,
             sectors: 100,
             partition_sectors: 100,
             image: self.image.borrow().clone(),
             sha256: String::new(),
-            also: Vec::new(),
         };
         if !plan.image.as_os_str().is_empty() {
-            let mut more = plan.clone();
-            more.image.set_extension("more");
-            plan.also.push(more);
-            for image in plan.images() {
-                std::fs::write(image, b"image")?;
-            }
+            std::fs::write(&plan.image, b"image")?;
         }
         Ok(plan)
     }
@@ -196,16 +188,6 @@ impl Mower for Fake {
     async fn back(&self, _: (), _: &Backup, _: &mut Ctx<'_>) -> Result<()> {
         self.calls.borrow_mut().push("back");
         self.write_error.borrow_mut().take().map_or(Ok(()), Err)
-    }
-    fn kernel_offer(&self) -> Option<&'static str> {
-        Some("fake.kernel")
-    }
-    fn kernel_checks(&self) -> &'static [&'static str] {
-        &["fake_check"]
-    }
-    async fn write_kernel(&self, _: (), _: &Backup, _: &Inputs, _: &mut Ctx<'_>) -> Result<()> {
-        self.calls.borrow_mut().push("write_kernel");
-        self.kernel_error.borrow_mut().take().map_or(Ok(()), Err)
     }
 }
 
@@ -296,17 +278,14 @@ impl World {
             cancel: &self.cancel,
             log: &Quiet,
             written: Written::Nothing,
-            taken: &[],
         };
         (ctx, &self.base, &self.inputs)
     }
 
     pub async fn step<M: Mower>(&mut self, driver: &mut Driver<'_, M>) -> Result<Next> {
-        let taken = driver.run.taken.clone();
         let (ctx, base, inputs) = self.split();
         let mut ctx = Ctx {
             written: driver.run.last_written(),
-            taken: &taken,
             ..ctx
         };
         driver.step(&mut ctx, base, inputs).await
