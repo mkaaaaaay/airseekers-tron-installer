@@ -68,9 +68,11 @@ impl Checked {
 /// Board firmware MowBite OS drives with, per mcu_bin folder of the vendor stack ("chassis", "cutter").
 pub struct Firmware {
     pub boards: Vec<(String, Vec<String>)>,
+    /// Older pairs "<cutter>/<chassis>" the owner may measure in the app; empty for an OS without them.
+    pub measurable: Vec<String>,
 }
 
-/// The lists `<board>_firmware: ["0.6.34", …]` (one line each) of the Tron platform file.
+/// The lists `<board>_firmware: ["0.6.34", …]` and `measurable_firmware` (one line each) of the Tron platform file.
 pub fn firmware_lists(yaml: &str) -> Result<Firmware> {
     let mut boards = Vec::new();
     for board in BOARDS {
@@ -90,21 +92,39 @@ pub fn firmware_lists(yaml: &str) -> Result<Firmware> {
         );
         boards.push((board.to_string(), list));
     }
-    Ok(Firmware { boards })
+    let key = "measurable_firmware:";
+    let lines: Vec<&str> = yaml
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix(key))
+        .collect();
+    let measurable: Vec<String> = match lines[..] {
+        [] => Vec::new(),
+        [list] => serde_json::from_str(list.trim()).with_context(|| format!("{key} is no list"))?,
+        _ => anyhow::bail!("{key} {} times in the platform file", lines.len()),
+    };
+    let pair = |entry: &String| {
+        let parts: Vec<&str> = entry.split('/').collect();
+        parts.len() == 2 && parts.iter().all(|v| identity::firmware_number(v).is_some())
+    };
+    anyhow::ensure!(measurable.iter().all(pair), "{key} {measurable:?}");
+    Ok(Firmware { boards, measurable })
 }
 
 /// mcu_bin folders of the vendor stack and key prefixes in the platform file: motor board and blade board.
 const BOARDS: [&str; 2] = ["chassis", "cutter"];
 
 /// The vendor stack flashes its own board firmware while it runs. Older than every listed one: the owner updates
-/// the vendor system first, else MowBite OS would not drive. Newer and not listed: driving stays locked until the
-/// owner measures it in the app, so the owner says yes first.
+/// the vendor system first, else MowBite OS would not drive. Newer and not listed, or an older pair the OS lets the
+/// owner measure: driving stays locked until the measurement in the app, so the owner says yes first.
 pub fn check_firmware(c: &mut Checked, oem: Result<Ext4>, version: Option<&str>, fw: &Firmware) {
     let mut seen = vec![format!("vendor {}", version.unwrap_or("?"))];
     match (version, oem) {
         (None, _) => c.warn("tron.firmware_unknown", "no vendor version"),
         (_, Err(e)) => c.warn("tron.firmware_unknown", format!("{e:#}")),
         (Some(version), Ok(oem)) => {
+            let target = |board| identity::board_target(&oem, version, board).unwrap_or_default();
+            let pair = format!("{}/{}", target("cutter"), target("chassis"));
+            let measurable = fw.measurable.contains(&pair);
             for (board, listed) in &fw.boards {
                 let Some(target) = identity::board_target(&oem, version, board) else {
                     seen.push(format!("{board} ?"));
@@ -121,7 +141,11 @@ pub fn check_firmware(c: &mut Checked, oem: Result<Ext4>, version: Option<&str>,
                 let t = identity::firmware_number(&target);
                 let what = format!("{board} {target}, measured: {}", listed.join(", "));
                 if listed.iter().all(|l| identity::firmware_number(l) > t) {
-                    c.stop("tron.firmware_old", what);
+                    if measurable {
+                        c.warn("tron.firmware_measure", what);
+                    } else {
+                        c.stop("tron.firmware_old", what);
+                    }
                 } else {
                     c.warn("tron.firmware_new", what);
                 }
@@ -360,9 +384,35 @@ mod tests {
     }
 
     #[test]
+    fn older_pairs_from_the_platform_file() {
+        let lists = |more: &str| {
+            firmware_lists(&format!(
+                "cutter_firmware: [\"0.6.36\"]\nchassis_firmware: [\"0.6.34\"]\n{more}"
+            ))
+        };
+        assert!(lists("").unwrap().measurable.is_empty());
+        assert_eq!(
+            lists("  # measurable_firmware: old\n  measurable_firmware: [\"0.6.36/0.6.31\"]\n")
+                .unwrap()
+                .measurable,
+            ["0.6.36/0.6.31"]
+        );
+        for bad in [
+            "measurable_firmware: 0.6.36/0.6.31\n",
+            "measurable_firmware: [\"0.6.36\"]\n",
+            "measurable_firmware: [\"0.6.36/\"]\n",
+            "measurable_firmware: [\"0.6.36/0.6.31/0.6.30\"]\n",
+            "measurable_firmware: []\nmeasurable_firmware: []\n",
+        ] {
+            assert!(lists(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn firmware_unknown_without_version_or_target() {
         let fw = Firmware {
             boards: vec![("chassis".into(), vec!["0.6.34".into()])],
+            measurable: Vec::new(),
         };
         let mut c = Checked::default();
         check_firmware(&mut c, Err(anyhow::anyhow!("x")), Some("v1"), &fw);

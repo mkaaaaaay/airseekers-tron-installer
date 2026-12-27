@@ -199,6 +199,16 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
          meanwhile) and start the installer again. Nothing was written to the Tron.",
     ),
     (
+        "tron.firmware_measure",
+        "Diese Tron hat eine ältere Platinen-Firmware. Fahren und Messer bleiben gesperrt, bis die Sicherheitsmessung \
+         in der App bestanden ist; sie dauert etwa 15 Minuten. Ohne Messung geht es, wenn du jetzt abbrichst, in der \
+         Airseekers-App das neueste Update einspielst, die Tron danach 10 Minuten eingeschaltet lässt und den \
+         Installer erneut startest.",
+        "This Tron has older board firmware. Driving and the blade stay locked until the safety measurement in the \
+         app has passed; it takes about 15 minutes. To do without it, cancel now, install the latest update in the \
+         Airseekers app, leave the Tron switched on for 10 minutes afterwards and start the installer again.",
+    ),
+    (
         "tron.firmware_new",
         "Diese Tron hat neuere Platinen-Firmware, als MowBite OS bisher kennt. Fahren und Messer bleiben gesperrt, \
          bis die Sicherheitsmessung in der App bestanden ist; sie dauert etwa 15 Minuten.",

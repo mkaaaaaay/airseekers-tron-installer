@@ -1228,8 +1228,13 @@ mod tests {
 
     /// An OS bundle whose platform file lists `chassis` for the motor board and 0.6.36 for the blade board.
     fn os_bundle(dir: &Path, chassis: &str) -> Bundle {
+        os_bundle_with(dir, chassis, "")
+    }
+
+    /// The same with further lines of the platform file.
+    fn os_bundle_with(dir: &Path, chassis: &str, more: &str) -> Bundle {
         let yaml = format!(
-            "tron:\n  ros__parameters:\n    cutter_firmware: [\"0.6.36\"]\n    chassis_firmware: [{chassis}]\n"
+            "tron:\n  ros__parameters:\n    cutter_firmware: [\"0.6.36\"]\n    chassis_firmware: [{chassis}]\n{more}"
         );
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
             Vec::new(),
@@ -1312,11 +1317,15 @@ mod tests {
             "the checks read the backup, nothing goes into the work folder"
         );
         // The bundle drives with older or newer motor board firmware than the vendor stack flashes.
-        for (chassis, code) in [
-            (r#""0.6.31""#, "warn tron.firmware_new"),
-            (r#""0.6.35", "0.6.40""#, "stop tron.firmware_old"),
+        let open = "    measurable_firmware: [\"0.6.36/0.6.34\"]\n";
+        let other_pair = "    measurable_firmware: [\"0.6.35/0.6.34\", \"0.6.36/0.6.33\"]\n";
+        for (chassis, more, code) in [
+            (r#""0.6.31""#, "", "warn tron.firmware_new"),
+            (r#""0.6.35", "0.6.40""#, "", "stop tron.firmware_old"),
+            (r#""0.6.35""#, other_pair, "stop tron.firmware_old"),
+            (r#""0.6.35""#, open, "warn tron.firmware_measure"),
         ] {
-            let other = inputs(os_bundle(w.dir.path(), chassis));
+            let other = inputs(os_bundle_with(w.dir.path(), chassis, more));
             let f = tron
                 .check(&mut dev, &b, &other, &mut ctx(&mut w))
                 .await
@@ -1335,7 +1344,7 @@ mod tests {
                     code: "tron.report".into(),
                     details: "vendor v1.1.1, chassis 0.6.34, cutter 0.6.36".into()
                 }),
-                code.starts_with("warn"),
+                code == "warn tron.firmware_new",
                 "{f:?}"
             );
         }
