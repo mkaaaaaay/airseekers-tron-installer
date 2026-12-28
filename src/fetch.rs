@@ -1,7 +1,8 @@
 //! The release files from the release repo, chosen by its signed index.json (mowbite-index): the newest stable OS for
 //! the platform, or the newest preview while there is no stable one, the planner and app its bundle.json names as
-//! bundled, and the highest base system of its channel it fits. The index only chooses and bounds; each file is
-//! checked against its own signature afterwards, as from a release folder.
+//! bundled, the planner only when the index has it (the OS bundle brings it along), and the highest base system of
+//! its channel it fits. The index only chooses and bounds; each file is checked against its own signature afterwards,
+//! as from a release folder.
 
 use crate::mower::{Channel, Progress, Tables};
 use crate::release;
@@ -271,6 +272,13 @@ pub struct Needs {
     bundled: std::collections::BTreeMap<String, Bundled>,
 }
 
+impl Needs {
+    /// Whether the OS bundle has a component of its own of this name.
+    pub fn brings(&self, component: &str) -> bool {
+        self.bundled.contains_key(component)
+    }
+}
+
 #[derive(Deserialize)]
 struct Bundled {
     revision: String,
@@ -339,11 +347,15 @@ fn fetch_set(
         let entry = index
             .bundles
             .iter()
-            .find(|e| e.component == component && &e.revision == revision)
-            .with_context(|| {
-                format!("index.json has no {component} {revision}, which the OS bundle needs")
-            })?;
-        bundle(source, folder, entry, progress, &mut kept)?;
+            .find(|e| e.component == component && &e.revision == revision);
+        match entry {
+            Some(entry) => {
+                bundle(source, folder, entry, progress, &mut kept)?;
+            }
+            // The mower runs the one in the OS bundle.
+            None if component == "planner" => {}
+            None => bail!("index.json has no {component} {revision}, which the OS bundle needs"),
+        }
     }
 
     let kind = format!("{platform}-base");
@@ -878,6 +890,44 @@ nNxP7QLEAi0tBCEGA3IAPipHWQA4SBgoM5YLauHGThu7UVauJoqiVStb
         assert_eq!(r.files.asked("os-o2/mowbite-os-o2.tar.gz"), 1);
         assert_eq!(r.files.asked("tron-base-3/base-2.img.zst"), 1);
         assert_eq!(names(dir.path()).len(), 15);
+    }
+
+    #[test]
+    fn only_the_planner_may_miss_in_the_index() {
+        let without = |component: &str| {
+            let mut r = release();
+            r.entries.retain(|e| e["component"] != component);
+            r.index();
+            r
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let load = |r: &Release| fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress);
+        load(&release()).unwrap();
+        assert_eq!(names(dir.path()).len(), 15);
+        // The planner of the release before goes too.
+        load(&without("planner")).unwrap();
+        let left = names(dir.path());
+        assert_eq!(left.len(), 13);
+        assert!(!left.iter().any(|n| n.contains("planner")), "{left:?}");
+
+        let error = load(&without("app")).unwrap_err();
+        assert!(format!("{error:#}").contains("no app a1"), "{error:#}");
+    }
+
+    #[test]
+    fn an_os_without_a_planner_is_refused() {
+        let mut r = release();
+        r.entries.retain(|e| e["component"] != "planner");
+        let os = targz(r#"{"component": "os", "base": 2, "bundled": {"app": {"revision": "a1"}}}"#);
+        let tron = serde_json::json!({"platforms": ["tron"]});
+        r.bundle("os", "o4", 4, tron, &os);
+        r.index();
+        let dir = tempfile::tempdir().unwrap();
+        let error = fetch(&r.files, &r.signers, "tron", dir.path(), &NoProgress).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("names no planner"),
+            "{error:#}"
+        );
     }
 
     #[test]

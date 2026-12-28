@@ -27,7 +27,7 @@ pub const USAGE: &str = "usage: mowbite-installer install|check|repair|back <bac
 /// The release folder inside the backup folder when the installer downloads it.
 pub const DOWNLOADED: &str = "release";
 
-/// What a new system takes from its inbox: one bundle each.
+/// What a new system takes from its inbox: one bundle each, the planner only when the release has one.
 const BUNDLES: [&str; 3] = ["os", "planner", "app"];
 /// Name of the mower and key of its setup Wi-Fi, beside the backup.
 pub const SHEET: &str = "setup-wifi.txt";
@@ -183,16 +183,21 @@ pub fn bundles(release: &Path, signers: &Signers) -> Result<Vec<Bundle>> {
         .filter(|n| n.ends_with(".tar.gz"))
         .collect();
     names.sort();
-    let mut out = Vec::new();
+    let mut out: Vec<Bundle> = Vec::new();
     let hex = |data: &[u8]| crate::store::hex(&sha2::Sha256::digest(data));
     for component in BUNDLES {
         let prefix = format!("mowbite-{component}-");
         let found: Vec<&String> = names.iter().filter(|n| n.starts_with(&prefix)).collect();
-        let [name] = found.as_slice() else {
-            bail!(
+        let name = match found.as_slice() {
+            [name] => name,
+            // The mower runs the one in the OS bundle, which is the first in out.
+            [] if component == "planner" && fetch::needs(&out[0].path)?.brings(component) => {
+                continue;
+            }
+            _ => bail!(
                 "the release folder needs one {prefix}*.tar.gz, it has {}",
                 found.len()
-            );
+            ),
         };
         let path = release.join(name);
         let data = std::fs::read(&path).with_context(|| path.display().to_string())?;
@@ -812,6 +817,35 @@ mod tests {
         app("mowbite-app");
         std::fs::write(release.join("mowbite-os-def.tar.gz"), b"x").unwrap();
         assert!(bundles(&release, &signers).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_planner_may_miss_and_only_when_the_os_brings_it() {
+        let with = r#"{"component": "os", "bundled": {"planner": {"revision": "p1"}, "app": {"revision": "a1"}}}"#;
+        let app_only = r#"{"component": "os", "bundled": {"app": {"revision": "a1"}}}"#;
+        for (os, gone, left) in [
+            (with, "planner", Some(4)),
+            (with, "app", None),
+            (with, "os", None),
+            (app_only, "planner", None),
+            (r#"{"component": "os"}"#, "planner", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (release, signers) = signed_bundles(dir.path(), os);
+            for end in ["", ".sig"] {
+                let name = format!("mowbite-{gone}-abc.tar.gz{end}");
+                std::fs::remove_file(release.join(name)).unwrap();
+            }
+            let found = bundles(&release, &signers);
+            assert_eq!(found.as_ref().ok().map(Vec::len), left, "{gone} {os}");
+            match found {
+                Ok(found) => assert!(found[2].path.ends_with("mowbite-app-abc.tar.gz")),
+                Err(error) => {
+                    assert!(format!("{error:#}").contains(&format!("one mowbite-{gone}-")))
+                }
+            }
+        }
     }
 
     #[cfg(unix)]
