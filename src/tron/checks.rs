@@ -1,6 +1,7 @@
 //! The checks before anything is written, run on the backup. Each failed technical check is a Stop: the run ends
 //! before writing and the backup stays.
 
+use super::device::{Corrections, Device, Modem};
 use super::fit::{self, Boot};
 use super::gpt::{self, Entry};
 use super::identity;
@@ -116,7 +117,13 @@ const BOARDS: [&str; 2] = ["chassis", "cutter"];
 /// The vendor stack flashes its own board firmware while it runs. Older than every listed one: the owner updates
 /// the vendor system first, else MowBite OS would not drive. Newer and not listed, or an older pair the OS lets the
 /// owner measure: driving stays locked until the measurement in the app, so the owner says yes first.
-pub fn check_firmware(c: &mut Checked, oem: Result<Ext4>, version: Option<&str>, fw: &Firmware) {
+pub fn check_firmware(
+    c: &mut Checked,
+    oem: Result<Ext4>,
+    version: Option<&str>,
+    fw: &Firmware,
+    device: &Device,
+) {
     let mut seen = vec![format!("vendor {}", version.unwrap_or("?"))];
     match (version, oem) {
         (None, _) => c.warn("tron.firmware_unknown", "no vendor version"),
@@ -157,7 +164,30 @@ pub fn check_firmware(c: &mut Checked, oem: Result<Ext4>, version: Option<&str>,
         .iter()
         .any(|f| matches!(f, Finding::Warn { code, .. } if REPORTED.contains(&code.as_str())))
     {
+        seen.push(device.boards());
         c.info("tron.report", seen.join(", "));
+    }
+}
+
+/// Tells the owner which Tron this is and what its boards mean for MowBite OS. Without corrections over the
+/// internet the owner needs the station, so that is agreed to before the install.
+pub fn check_device(c: &mut Checked, version: Option<&str>, device: &Device) {
+    let version = version.unwrap_or("?");
+    c.info(
+        "tron.which",
+        format!("vendor {version}, {}", device.boards()),
+    );
+    let rtk = device.rtk.clone().unwrap_or_default();
+    match device.corrections() {
+        Corrections::Network => c.info("tron.rtk_network", rtk),
+        Corrections::AfterUpdate => c.warn("tron.rtk_update", rtk),
+        Corrections::StationOnly => c.warn("tron.rtk_station", rtk),
+        Corrections::Unknown => c.info("tron.rtk_unknown", rtk),
+    }
+    match device.modem {
+        Some(Modem::Eg25) => c.info("tron.modem_known", Modem::Eg25.to_string()),
+        Some(other) => c.info("tron.modem_other", other.to_string()),
+        None => c.info("tron.modem_unknown", ""),
     }
 }
 
@@ -415,8 +445,20 @@ mod tests {
             measurable: Vec::new(),
         };
         let mut c = Checked::default();
-        check_firmware(&mut c, Err(anyhow::anyhow!("x")), Some("v1"), &fw);
-        check_firmware(&mut c, Err(anyhow::anyhow!("x")), None, &fw);
+        check_firmware(
+            &mut c,
+            Err(anyhow::anyhow!("x")),
+            Some("v1"),
+            &fw,
+            &Device::default(),
+        );
+        check_firmware(
+            &mut c,
+            Err(anyhow::anyhow!("x")),
+            None,
+            &fw,
+            &Device::default(),
+        );
         assert_eq!(
             codes(&c),
             [
@@ -428,7 +470,7 @@ mod tests {
         );
         assert!(c.findings.contains(&Finding::Info {
             code: "tron.report".into(),
-            details: "vendor ?".into()
+            details: "vendor ?, RTK ?, battery ?, modem ?".into()
         }));
         let dir = tempfile::tempdir().unwrap();
         let tree = dir.path().join("tree");
@@ -436,15 +478,56 @@ mod tests {
         let img = dir.path().join("oem.img");
         ext4_from(&tree, &img);
         let mut c = Checked::default();
-        check_firmware(&mut c, rootfs::open(&img, 0), Some("v1"), &fw);
+        check_firmware(
+            &mut c,
+            rootfs::open(&img, 0),
+            Some("v1"),
+            &fw,
+            &Device::default(),
+        );
         assert_eq!(
             codes(&c),
             ["warn tron.firmware_unknown", "info tron.report"]
         );
         assert!(c.findings.contains(&Finding::Info {
             code: "tron.report".into(),
-            details: "vendor v1, chassis ?".into()
+            details: "vendor v1, chassis ?, RTK ?, battery ?, modem ?".into()
         }));
+    }
+
+    #[test]
+    fn the_owner_agrees_to_an_rtk_board_without_network_corrections() {
+        for (rtk, modem, want) in [
+            (
+                Some("0.9.50"),
+                Some(Modem::Ec200a),
+                ["info tron.rtk_network", "info tron.modem_other"],
+            ),
+            (
+                Some("0.9.33"),
+                Some(Modem::Eg25),
+                ["warn tron.rtk_update", "info tron.modem_known"],
+            ),
+            (
+                Some("0.8.30"),
+                Some(Modem::Eg25),
+                ["warn tron.rtk_station", "info tron.modem_known"],
+            ),
+            (
+                None,
+                None,
+                ["info tron.rtk_unknown", "info tron.modem_unknown"],
+            ),
+        ] {
+            let mut c = Checked::default();
+            let device = Device {
+                rtk: rtk.map(String::from),
+                modem,
+                ..Device::default()
+            };
+            check_device(&mut c, Some("v1"), &device);
+            assert_eq!(codes(&c), ["info tron.which", want[0], want[1]]);
+        }
     }
 
     fn codes(c: &Checked) -> Vec<String> {

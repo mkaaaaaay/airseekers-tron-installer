@@ -3,6 +3,7 @@
 //! the way back put the vendor kernel back where one lies.
 
 use super::backup::{self, file_name, open_raw};
+use super::device::Device;
 use super::port::Port;
 use super::{back, checks, contents, fit, gpt, identity, image, pack, rootfs, tables, texts};
 use crate::disk::{Disk, SECTOR};
@@ -508,8 +509,12 @@ impl<P: Port> Mower for Tron<P> {
         let start = saved(ctx.store, "flash-start")?;
         let boot = saved(ctx.store, "boot")?;
         let version = vendor.as_ref().ok().and_then(identity::vendor_version);
+        let device = Device::read(vendor.as_ref().ok(), oem.as_ref().ok());
+        // A cancelled read is no unknown board.
+        ensure!(!ctx.cancel.is_set(), "cancelled");
         let mut c = checks::check(&start, &boot, vendor, &known);
-        checks::check_firmware(&mut c, oem, version.as_deref(), &firmware(inputs)?);
+        checks::check_device(&mut c, version.as_deref(), &device);
+        checks::check_firmware(&mut c, oem, version.as_deref(), &firmware(inputs)?, &device);
         Ok(c.findings)
     }
 
@@ -1342,7 +1347,9 @@ mod tests {
             assert_eq!(
                 f.contains(&Finding::Info {
                     code: "tron.report".into(),
-                    details: "vendor v1.1.1, chassis 0.6.34, cutter 0.6.36".into()
+                    details:
+                        "vendor v1.1.1, chassis 0.6.34, cutter 0.6.36, RTK ?, battery ?, modem ?"
+                            .into()
                 }),
                 code == "warn tron.firmware_new",
                 "{f:?}"

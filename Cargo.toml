@@ -13,6 +13,7 @@ flate2 = "1"
 getrandom = "0.2"
 hmac = "0.12"
 mdns-sd = "0.13"
+memchr = "2"
 nusb = "0.2"
 qrcode = { version = "=0.15.0", default-features = false, features = ["std", "svg"] }
 rockfile = "0.1"

@@ -7,6 +7,7 @@ pub mod back;
 pub mod backup;
 pub mod checks;
 pub mod contents;
+pub mod device;
 pub mod fit;
 pub mod gpt;
 pub mod identity;

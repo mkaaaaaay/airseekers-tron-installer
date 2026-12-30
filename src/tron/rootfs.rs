@@ -343,6 +343,10 @@ pub(crate) mod tests {
         let fs = open(&img, 0).unwrap();
         let e = collect(&fs, "/etc/iqfiles").unwrap_err();
         assert!(is_unwritten(&e), "{e:#}");
+        let sparse = fs.read_sparse("/etc/iqfiles/a.json").unwrap();
+        assert_eq!(sparse.len(), 8 * 1024);
+        assert_eq!(&sparse[..2], b"{}");
+        assert!(sparse[2..].iter().all(|b| *b == 0));
         assert!(collect(&fs, "/usr/lib/modules").is_ok());
         let e = read(&fs, "/usr/lib/modules/5.10.209/nothing").unwrap_err();
         assert!(!is_unwritten(&e));

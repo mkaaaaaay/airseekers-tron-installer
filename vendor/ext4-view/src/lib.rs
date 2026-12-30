@@ -6,6 +6,8 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+// Changed for mowbite-installer: read_sparse.
+
 //! This crate provides read-only access to [ext4] filesystems. It also
 //! works with [ext2] filesystems.
 //!
@@ -151,7 +153,8 @@ use core::cell::RefCell;
 use core::fmt::{self, Debug, Formatter};
 use error::CorruptKind;
 use features::ReadOnlyCompatibleFeatures;
-use inode::{Inode, InodeIndex};
+use inode::{Inode, InodeFlags, InodeIndex};
+use iters::extents::Extents;
 use journal::Journal;
 use resolve::FollowSymlinks;
 use superblock::Superblock;
@@ -470,6 +473,43 @@ impl Ext4 {
         }
 
         inner(self, path.try_into().map_err(|_| Ext4Error::MalformedPath)?)
+    }
+
+    /// Like [`Ext4::read`], with zeros where the file has unwritten extents,
+    /// as Linux reads them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Ext4::read`] except [`Ext4Error::UnwrittenExtent`].
+    pub fn read_sparse<'p, P>(&self, path: P) -> Result<Vec<u8>, Ext4Error>
+    where
+        P: TryInto<Path<'p>>,
+    {
+        let path = path.try_into().map_err(|_| Ext4Error::MalformedPath)?;
+        let inode = self.path_to_inode(path, FollowSymlinks::All)?;
+        if !inode.metadata.file_type.is_regular_file()
+            || !inode.flags.contains(InodeFlags::EXTENTS)
+        {
+            return self.read(path);
+        }
+        let size = usize::try_from(inode.metadata.size_in_bytes)
+            .map_err(|_| Ext4Error::FileTooLarge)?;
+        let mut dst = vec![0; size];
+        let block_size = self.0.superblock.block_size.to_u64();
+        for extent in Extents::new(self.clone(), &inode)?.skip_unwritten() {
+            let extent = extent?;
+            for i in 0..u64::from(extent.num_blocks) {
+                let at = (u64::from(extent.block_within_file) + i) * block_size;
+                let Some(rest) =
+                    usize::try_from(at).ok().and_then(|at| dst.get_mut(at..))
+                else {
+                    break;
+                };
+                let len = rest.len().min(block_size as usize);
+                self.read_from_block(extent.start_block + i, 0, &mut rest[..len])?;
+            }
+        }
+        Ok(dst)
     }
 
     /// Read the entire contents of a file as a string.

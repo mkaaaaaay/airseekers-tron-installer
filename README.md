@@ -67,6 +67,7 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 | --- | --- |
 | **Backup first** | Reads the whole flash of the mower before anything else. The system and every area the mower starts from are read a second time and compared by sha256. |
 | **Checks before writing** | Partition table, vendor version, kernel, the parts MowBite OS needs from the vendor system and the firmware of the boards. A check that fails ends the run before the first write. |
+| **Tells which Tron you have** | Vendor version, GPS board, battery board and modem, and whether corrections over the internet (NTRIP) work with them. "Back up and check only" shows it without writing anything. |
 | **One write** | MowBite OS goes into the system partition only. It is read back and compared before the mower restarts. The loader is never written. |
 | **Signed files** | Downloads the newest release from [mowbite-releases](https://github.com/mkaaaaaay/mowbite-releases) and checks every file against keys built into the installer. |
 | **First start without the internet** | The mower joins your Wi-Fi and installs the OS, the planner and the app from what the installer gave it. |
@@ -167,7 +168,7 @@ permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig
    that was started is resumed, never replaced.
 4. **Checks the mower** before anything is written: partition table, vendor version, kernel, the parts MowBite OS
    needs from the vendor system and the firmware the vendor system puts on the boards. An unknown vendor version or
-   board firmware gets a clear warning first. Firmware older than MowBite OS knows stops the run, update the vendor
+   board firmware gets a clear warning first, and so does a GPS board that takes corrections only from the base station. Firmware older than MowBite OS knows stops the run, update the vendor
    system in the Airseekers app first.
 5. **Writes MowBite OS** into the system partition only, reads it back and restarts the mower when both match. The
    loader is never written. If an update in the app has put the kernel of MowBite on the mower, a repair first puts

@@ -810,6 +810,7 @@ dependencies = [
  "hmac",
  "libc",
  "mdns-sd",
+ "memchr",
  "nusb",
  "qrcode",
  "rfd",

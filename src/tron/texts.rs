@@ -222,6 +222,50 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "The installer cannot tell which board firmware this Tron gets. If it is not cleared, driving and the blade \
          stay locked until the safety measurement in the app has passed.",
     ),
+    ("tron.which", "Deine Tron", "Your Tron"),
+    (
+        "tron.rtk_network",
+        "Die GPS-Platine nimmt Korrekturdaten aus dem Internet (NTRIP) an, eine Basisstation ist nicht nötig.",
+        "The GPS board takes corrections over the internet (NTRIP), no base station is needed.",
+    ),
+    (
+        "tron.rtk_update",
+        "Die GPS-Platine kann Korrekturdaten aus dem Internet (NTRIP) erst ab Firmware 0.9.42 nutzen. Am besten jetzt \
+         abbrechen, in der Airseekers-App das neueste Update einspielen, die Tron danach 10 Minuten eingeschaltet \
+         lassen und den Installer erneut starten.",
+        "The GPS board can use corrections over the internet (NTRIP) from firmware 0.9.42 on. Best cancel now, \
+         install the latest update in the Airseekers app, leave the Tron switched on for 10 minutes afterwards and \
+         start the installer again.",
+    ),
+    (
+        "tron.rtk_station",
+        "Diese Tron hat eine ältere GPS-Platine. Sie nimmt Korrekturdaten nur per Funk von der Basisstation an, nicht \
+         aus dem Internet (NTRIP); ein Update ändert das nicht. Der Betrieb mit der Basisstation ist unter MowBite OS \
+         noch nicht erprobt.",
+        "This Tron has an older GPS board. It takes corrections only by radio from the base station, not over the \
+         internet (NTRIP); an update does not change that. Running with the base station is not tested with MowBite \
+         OS yet.",
+    ),
+    (
+        "tron.rtk_unknown",
+        "Welche GPS-Platine verbaut ist, steht nicht in der Sicherung. Ältere Platinen brauchen die Basisstation.",
+        "The backup does not tell which GPS board is fitted. Older boards need the base station.",
+    ),
+    (
+        "tron.modem_known",
+        "MowBite OS unterstützt dieses Mobilfunk-Modem.",
+        "MowBite OS supports this mobile modem.",
+    ),
+    (
+        "tron.modem_other",
+        "Dieses Mobilfunk-Modem unterstützt MowBite OS noch nicht. WLAN ist davon nicht betroffen.",
+        "MowBite OS does not support this mobile modem yet. Wi-Fi is not affected.",
+    ),
+    (
+        "tron.modem_unknown",
+        "Ein Mobilfunk-Modem steht nicht in der Sicherung.",
+        "The backup names no mobile modem.",
+    ),
     (
         "tron.report",
         "Diesen Stand hat uns noch niemand gemeldet. Schick uns bitte die Angaben in der Klammer, dann nehmen wir \

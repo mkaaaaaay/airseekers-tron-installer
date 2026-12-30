@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 //
-// Changed for mowbite-installer: unwritten extents are an error.
+// Changed for mowbite-installer: unwritten extents are an error, or left out on request.
 
 use crate::Ext4;
 use crate::checksum::Checksum;
@@ -157,6 +157,7 @@ pub(crate) struct Extents {
     to_visit: Vec<ToVisitItem>,
     checksum_base: Checksum,
     is_done: bool,
+    skip_unwritten: bool,
 }
 
 impl Extents {
@@ -170,7 +171,14 @@ impl Extents {
             )?],
             checksum_base: inode.checksum_base.clone(),
             is_done: false,
+            skip_unwritten: false,
         })
+    }
+
+    /// Leave unwritten extents out instead of failing on them.
+    pub(crate) fn skip_unwritten(mut self) -> Self {
+        self.skip_unwritten = true;
+        self
     }
 
     // Step to the next entry.
@@ -214,6 +222,9 @@ impl Extents {
             let ee_len = read_u16le(entry, 4);
             // A length above 32768 marks an unwritten extent.
             if ee_len > 32768 {
+                if self.skip_unwritten {
+                    return Ok(None);
+                }
                 return Err(Ext4Error::UnwrittenExtent);
             }
             let ee_start_hi = read_u16le(entry, 6);
