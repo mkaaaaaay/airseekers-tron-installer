@@ -218,13 +218,19 @@ const hintsCard = ([lead, ...hints]) => card([
   el("p", { text: pick(lead) }),
   el("ul", { class: "checks" }, hints.map((hint) => el("li", { text: pick(hint) })))]);
 
-// Built again only when it changed, not on every poll.
-let foundShown = "";
+// Parts with buttons and links are built again only when they changed, not on every poll: one that is replaced
+// between press and release loses the click.
+const shown = {};
+function changed(part, value) {
+  const now = JSON.stringify([LANG, value]);
+  if (shown[part] === now) return false;
+  shown[part] = now;
+  return true;
+}
+
 function renderFound(s) {
   const found = s.view === "start" && goal === "status" ? s.status : null;
-  const shown = JSON.stringify([LANG, found]);
-  if (shown === foundShown) return;
-  foundShown = shown;
+  if (!changed("found", found)) return;
   $("found").replaceChildren(...(found?.mowers || []).map(mowerCard), ...(found?.hints ? [hintsCard(found.hints)] : []));
   if (found) $("found").scrollIntoView({ block: "nearest" });
 }
@@ -278,7 +284,7 @@ function renderRun(s) {
 function renderQuestion(s) {
   const q = s.question;
   $("question").hidden = !q;
-  if (!q) return;
+  if (!changed("question", [q, sending]) || !q) return;
   const box = $("question_text");
   box.dataset.tone = q.tone || "warn";
   box.setAttribute("role", q.tone === "bad" ? "alert" : "status");
@@ -314,14 +320,9 @@ function renderQuestion(s) {
   }));
 }
 
-// Built again only when it changed, not on every poll.
-let setupShown = "";
 function renderSetupWifi(s) {
   $("setup_wifi").hidden = !s.setup_wifi;
-  if (!s.setup_wifi) return;
-  const shown = JSON.stringify([LANG, s.setup_wifi]);
-  if (shown === setupShown) return;
-  setupShown = shown;
+  if (!changed("setup_wifi", s.setup_wifi) || !s.setup_wifi) return;
   const [lead, ...lines] = s.setup_wifi.lines || [];
   $("setup_lead").textContent = pick(lead);
   $("setup_lines").replaceChildren(...lines.map((line) => el("li", { text: pick(line) })));
@@ -332,7 +333,7 @@ function renderSetupWifi(s) {
 
 function renderEnd(s) {
   $("end").hidden = !s.end;
-  if (!s.end) return;
+  if (!changed("end", s.end) || !s.end) return;
   $("end_text").dataset.tone = s.end.tone;
   $("end_text").setAttribute("role", s.end.tone === "bad" ? "alert" : "status");
   $("end_text").replaceChildren(...withCode(pick(s.end.text), s.end.code));
