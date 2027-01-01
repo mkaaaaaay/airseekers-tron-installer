@@ -88,8 +88,8 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 - A USB-C data cable.
 - The Tron with its battery at least half full, off its charging station.
 - The name and key of your Wi-Fi. It has to be the network your PC is on, since the installer looks for the mower
-  there after the write: no guest Wi-Fi. WPA2 or WPA2+WPA3 with a key of 8 to 63 plain characters; hidden networks
-  work, open ones and WPA3-only ones do not.
+  there after the write: no guest Wi-Fi. WPA2 or WPA3 with a key of 8 to 63 plain characters; hidden networks
+  work, open ones do not.
 - On Linux the installer sets up USB access to the Tron itself and asks once for your password (pkexec). Without
   pkexec, put this udev rule in `/etc/udev/rules.d/70-mowbite-tron.rules`:
 

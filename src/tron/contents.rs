@@ -30,16 +30,44 @@ pub fn psk(key: &str) -> Result<String> {
     Ok(key.replace('\\', "\\\\").replace(' ', "\\s"))
 }
 
-fn home_wifi(id: &str, name: &str, key: &str, hidden: bool) -> Result<String> {
+/// The way into the home Wi-Fi. NetworkManager skips a profile the router has no security for: wpa-psk does not fit a
+/// router with WPA3 only, sae none with WPA2 only. Where both fit, the one of WPA2 goes first.
+#[derive(Clone, Copy, PartialEq)]
+enum Security {
+    Wpa2,
+    Wpa3Only,
+}
+
+fn home_wifi(id: &str, name: &str, key: &str, hidden: bool, security: Security) -> Result<String> {
+    let (priority, management) = match security {
+        Security::Wpa2 => ("", "key-mgmt=wpa-psk\n"),
+        // Protected management frames are required, as WPA3 has it.
+        Security::Wpa3Only => ("autoconnect-priority=-1\n", "key-mgmt=sae\npmf=3\n"),
+    };
     Ok(format!(
-        "[connection]\nid={id}\ntype=wifi\ninterface-name=wlan0\nautoconnect=true\n\n\
+        "[connection]\nid={id}\ntype=wifi\ninterface-name=wlan0\nautoconnect=true\n{priority}\n\
          [wifi]\nmode=infrastructure\nssid={}\n{}\n\
-         [wifi-security]\nkey-mgmt=wpa-psk\npsk={}\n\n\
+         [wifi-security]\n{management}psk={}\n\n\
          [ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n",
         ssid(name),
         if hidden { "hidden=true\n" } else { "" },
         psk(key)?
     ))
+}
+
+/// The profiles of the home Wi-Fi, file name without extension and text. WPA3 takes a passphrase only, not the 64 hex
+/// digits of a key. The host drops all of them (mowbite-wifi-*) once another network is set.
+fn home_profiles(name: &str, key: &str, hidden: bool) -> Result<Vec<(String, String)>> {
+    let tag = &format!("{:x}", Sha256::digest(name.as_bytes()))[..8];
+    let id = format!("mowbite-wifi-{tag}");
+    let first = home_wifi(&id, name, key, hidden, Security::Wpa2)?;
+    let mut profiles = vec![(id.clone(), first)];
+    if key.len() < 64 {
+        let id = format!("{id}-wpa3");
+        let text = home_wifi(&id, name, key, hidden, Security::Wpa3Only)?;
+        profiles.push((id, text));
+    }
+    Ok(profiles)
 }
 
 /// The access point for setup; it does not start by itself, the base system raises it when wlan0 has no network.
@@ -93,20 +121,15 @@ pub fn build(vendor: &Ext4, known: &Known, inputs: &Inputs, mtime: u64) -> Resul
         "the install id has 32 hex digits"
     );
     a.file(INSTALL_ID, 0o600, (0, 0), format!("{id}\n").as_bytes())?;
-    let tag = &format!("{:x}", Sha256::digest(inputs.wifi.name.as_bytes()))[..8];
-    let id = format!("mowbite-wifi-{tag}");
-    a.file(
-        &format!("{CONNECTIONS}/{id}.nmconnection"),
-        0o600,
-        (0, 0),
-        home_wifi(
-            &id,
-            &inputs.wifi.name,
-            inputs.wifi.key.expose(),
-            inputs.wifi.hidden,
-        )?
-        .as_bytes(),
-    )?;
+    let wifi = &inputs.wifi;
+    for (id, text) in home_profiles(&wifi.name, wifi.key.expose(), wifi.hidden)? {
+        a.file(
+            &format!("{CONNECTIONS}/{id}.nmconnection"),
+            0o600,
+            (0, 0),
+            text.as_bytes(),
+        )?;
+    }
     a.file(
         &format!("{CONNECTIONS}/mowbite-setup.nmconnection"),
         0o600,
@@ -189,28 +212,34 @@ mod tests {
             std::fs::read(out.join(INBOX).join("os-1.bundle")).unwrap(),
             b"signed"
         );
-        let wifi: Vec<_> = std::fs::read_dir(out.join(CONNECTIONS))
+        let mut wifi: Vec<_> = std::fs::read_dir(out.join(CONNECTIONS))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(wifi.len(), 2);
-        let home = wifi
-            .iter()
-            .find(|n| n.starts_with("mowbite-wifi-"))
-            .unwrap();
+        wifi.sort();
         assert_eq!(
-            home.len(),
-            "mowbite-wifi-".len() + 8 + ".nmconnection".len()
+            wifi,
+            [
+                "mowbite-setup.nmconnection",
+                "mowbite-wifi-dd44d820-wpa3.nmconnection",
+                "mowbite-wifi-dd44d820.nmconnection"
+            ]
         );
-        let text = std::fs::read_to_string(out.join(CONNECTIONS).join(home)).unwrap();
-        assert!(text.contains(&format!("ssid={}\n", ssid("Heim; Netz"))));
-        assert!(text.contains("psk=ge\\sheim\\\\123\n"));
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(out.join(CONNECTIONS).join(home))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        for (home, management) in [
+            (&wifi[1], "key-mgmt=sae\n"),
+            (&wifi[2], "key-mgmt=wpa-psk\n"),
+        ] {
+            let text = std::fs::read_to_string(out.join(CONNECTIONS).join(home)).unwrap();
+            assert!(text.contains(&format!("ssid={}\n", ssid("Heim; Netz"))));
+            assert!(text.contains("psk=ge\\sheim\\\\123\n"));
+            assert!(text.contains(management));
+            let mode = std::fs::metadata(out.join(CONNECTIONS).join(home))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let id = std::fs::read_to_string(out.join(INSTALL_ID)).unwrap();
         assert!(
             id.len() == 33 && id.ends_with('\n') && id[..32].bytes().all(|b| b.is_ascii_hexdigit())
@@ -251,17 +280,38 @@ mod tests {
         assert!(psk("schlüssel123").is_err());
         assert!(psk(&"a1".repeat(32)).is_ok());
         assert!(psk(&"g1".repeat(32)).is_err());
-        let shown = home_wifi("id", "Heim", "geheim123", false).unwrap();
-        assert!(!shown.contains("hidden"));
-        let hidden = home_wifi("id", "Heim", "geheim123", true).unwrap();
-        assert!(hidden.contains(
-            "[wifi]\nmode=infrastructure\nssid=72;101;105;109;\nhidden=true\n\n[wifi-security]"
-        ));
         assert!(psk("tab\tinside1").is_err());
         assert!(psk(&"x".repeat(64)).is_err());
         assert!(hostname("MowBite").is_err());
         assert!(hostname("-a").is_err());
         assert!(hostname("a b").is_err());
         assert_eq!(ssid("Ab"), "65;98;");
+    }
+
+    #[test]
+    fn the_home_wifi_has_a_profile_for_wpa2_and_one_for_wpa3_only() {
+        let profiles = home_profiles("Heim", "geheim123", false).unwrap();
+        let [(first, wpa2), (second, wpa3)] = &profiles[..] else {
+            panic!("{} profiles", profiles.len());
+        };
+        assert_eq!(*second, format!("{first}-wpa3"));
+        assert!(wpa2.contains("[wifi-security]\nkey-mgmt=wpa-psk\npsk=geheim123\n"));
+        assert!(wpa3.contains("[wifi-security]\nkey-mgmt=sae\npmf=3\npsk=geheim123\n"));
+        // WPA2 first where the router offers both: the access point of the mower can repeat only that one.
+        assert!(!wpa2.contains("autoconnect-priority"));
+        assert!(wpa3.contains("autoconnect=true\nautoconnect-priority=-1\n\n[wifi]"));
+        assert!(!wpa2.contains("hidden") && !wpa3.contains("hidden"));
+        for (_, text) in home_profiles("Heim", "geheim123", true).unwrap() {
+            assert!(text.contains(
+                "[wifi]\nmode=infrastructure\nssid=72;101;105;109;\nhidden=true\n\n[wifi-security]"
+            ));
+        }
+    }
+
+    #[test]
+    fn the_hex_digits_of_a_key_are_for_wpa2_only() {
+        let profiles = home_profiles("Heim", &"a1".repeat(32), false).unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert!(profiles[0].1.contains("key-mgmt=wpa-psk"));
     }
 }

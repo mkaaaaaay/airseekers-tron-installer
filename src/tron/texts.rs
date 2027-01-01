@@ -322,9 +322,9 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.wifi_key_bad",
         "Der WLAN-Schlüssel hat 8 bis 63 Zeichen, ohne Umlaute und andere Zeichen außerhalb von ASCII. Offene WLANs \
-         und reines WPA3 kann der Installer nicht eintragen: am Router WPA2 oder WPA2+WPA3 einstellen.",
+         kann der Installer nicht eintragen: am Router WPA2 oder WPA3 einstellen.",
         "The Wi-Fi key has 8 to 63 characters, without accented letters and other characters outside ASCII. The \
-         installer cannot set up open networks and WPA3-only ones: set the router to WPA2 or WPA2+WPA3.",
+         installer cannot set up open networks: set the router to WPA2 or WPA3.",
     ),
     (
         "tron.after_check",
