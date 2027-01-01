@@ -123,7 +123,7 @@ pub struct Found {
     pub mode: UsbMode,
     /// Lets the frame find the same device again after a restart.
     pub bus_path: String,
-    /// The system has no driver yet that opens it (Windows without WinUSB): install_usb_driver first.
+    /// The system has no driver yet that opens it (Windows before its first use): install_usb_driver first.
     #[serde(default)]
     pub needs_driver: bool,
 }

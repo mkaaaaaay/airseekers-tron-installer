@@ -498,10 +498,10 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.usb_driver",
-        "Windows hat noch keinen USB-Treiber für den Mäher. Der Installer richtet den Treiber von Windows dafür ein \
-         (WinUSB). Warnt Windows dabei vor einer unbekannten App: erst „Weitere Informationen“, dann „Trotzdem \
+        "Windows hat noch keinen USB-Treiber für den Mäher. Der Installer richtet den Treiber von Windows dafür ein. \
+         Warnt Windows dabei vor einer unbekannten App: erst „Weitere Informationen“, dann „Trotzdem \
          ausführen“ wählen. Danach fragt Windows nach der Erlaubnis.",
-        "Windows has no USB driver for the mower yet. The installer sets up the Windows driver for it (WinUSB). If \
+        "Windows has no USB driver for the mower yet. The installer sets up the Windows driver for it. If \
          Windows warns about an unknown app, choose \"More info\", then \"Run anyway\". After that Windows asks for \
          permission.",
     ),

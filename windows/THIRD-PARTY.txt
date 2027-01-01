@@ -1,5 +1,5 @@
-mowbite-usb-driver.exe sets up WinUSB for the Airseekers Tron in USB mode (2207:350b). It uses libwdi, a library of
-its own in libwdi.dll:
+mowbite-usb-driver.exe sets up the driver usbscan of Windows for the Airseekers Tron in USB mode (2207:350b). It uses
+libwdi, a library of its own in libwdi.dll:
 
   libwdi 1.5.1, https://github.com/pbatard/libwdi
   Licensed under the GNU Lesser General Public License, version 3 or later: libwdi-COPYING-LGPL.txt with the GNU

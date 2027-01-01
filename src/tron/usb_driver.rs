@@ -1,5 +1,6 @@
-//! WinUSB for the Tron on Windows: mowbite-usb-driver.exe next to the installer installs it with libwdi (LGPL-3, a
-//! program of its own with its DLL, so the installer never links it). Windows asks the owner for permission (UAC).
+//! The driver of the Tron on Windows, usbscan: mowbite-usb-driver.exe next to the installer sets it up with libwdi
+//! (LGPL-3, a program of its own with its DLL, so the installer never links it). Windows asks the owner for permission
+//! (UAC).
 //! On Linux a udev rule lets the owner at the desk use the Tron; pkexec asks for the password for one fixed script.
 
 use anyhow::{Result, bail};
@@ -64,12 +65,12 @@ pub fn without_driver(vendor: u16, product: u16) -> Vec<String> {
                 && problem == CM_PROB_FAILED_INSTALL
         }
     };
-    instance_ids(&list).into_iter().filter(no_driver).collect()
+    strings(&list).into_iter().filter(no_driver).collect()
 }
 
 /// The strings of a Windows list: each ends with NUL, the list with an empty one.
 #[cfg(any(windows, test))]
-fn instance_ids(list: &[u16]) -> Vec<String> {
+pub fn strings(list: &[u16]) -> Vec<String> {
     list.split(|c| *c == 0)
         .take_while(|s| !s.is_empty())
         .map(String::from_utf16_lossy)
@@ -234,8 +235,8 @@ mod tests {
     }
 
     #[test]
-    fn instance_ids_end_at_the_empty_string() {
-        let ids = |s: &str| instance_ids(&s.encode_utf16().collect::<Vec<_>>());
+    fn a_list_ends_at_the_empty_string() {
+        let ids = |s: &str| strings(&s.encode_utf16().collect::<Vec<_>>());
         assert_eq!(
             ids("USB\\A\\1\0USB\\A\\2\0\0rest\0"),
             ["USB\\A\\1", "USB\\A\\2"]
@@ -245,7 +246,7 @@ mod tests {
 
     #[test]
     fn exit_codes_of_the_helper() {
-        assert!(outcome(0, "WinUSB installed").is_ok());
+        assert!(outcome(0, "usbscan installed").is_ok());
         let gone = outcome(2, "").unwrap_err().to_string();
         assert!(
             gone.starts_with(FAILED) && gone.contains("no longer on USB"),

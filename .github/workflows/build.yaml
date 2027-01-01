@@ -38,7 +38,7 @@ jobs:
           path: target/release/${{ matrix.file }}
           retention-days: 14
 
-  # The WinUSB helper: libwdi as its own DLL (LGPL-3) with its source and licence, and mowbite-usb-driver.exe that
+  # The USB driver helper: libwdi as its own DLL (LGPL-3) with its source and licence, and mowbite-usb-driver.exe that
   # loads it. Windows 10 and 11 on x64 only.
   usb-driver:
     runs-on: windows-2025

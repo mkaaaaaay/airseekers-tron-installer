@@ -83,12 +83,12 @@ fn mode(info: &nusb::DeviceInfo) -> UsbMode {
     }
 }
 
-/// Windows opens the Tron only through WinUSB.
+/// Windows opens the Tron through usbscan only.
 #[cfg(windows)]
 fn needs_driver(info: &nusb::DeviceInfo) -> bool {
     !info
         .driver()
-        .is_some_and(|d| d.eq_ignore_ascii_case("winusb"))
+        .is_some_and(|d| d.eq_ignore_ascii_case(super::usbscan::DRIVER))
 }
 
 /// Linux opens it only when this user may use its device file (the udev rule).
@@ -115,12 +115,12 @@ impl UsbPort {
             .context("the Tron is no longer on USB")
     }
 
-    /// Waits until the Tron is back on its port in mode `want`.
+    /// Waits until the Tron is back on its port in mode `want` and may be opened: Windows starts the driver first.
     async fn wait_for(&self, found: &Found, want: Seen) -> Result<nusb::DeviceInfo> {
         let end = tokio::time::Instant::now() + NEXT_MODE;
         loop {
             match self.info(found).await {
-                Ok(info) if seen_of(&info) == want => return Ok(info),
+                Ok(info) if seen_of(&info) == want && !needs_driver(&info) => return Ok(info),
                 _ if tokio::time::Instant::now() >= end => {
                     bail!(
                         "the Tron did not show up as {want:?} within {} s",

@@ -21,3 +21,5 @@ pub mod tables;
 pub mod texts;
 pub mod usb;
 pub mod usb_driver;
+#[cfg(any(windows, test))]
+pub mod usbscan;

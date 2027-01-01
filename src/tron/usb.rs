@@ -1,12 +1,16 @@
-//! The Tron over USB (Rockchip 2207:*): sectors through rockusb on nusb, the loader into RAM in maskrom mode, and
-//! the restart back into maskrom. Every transfer has a time limit; after one ran out the handle refuses all calls,
-//! because nusb leaves the endpoint in an unknown state.
+//! The Tron over USB (Rockchip 2207:*): sectors through rockusb (on Linux with nusb, on Windows with usbscan), the
+//! loader into RAM in maskrom mode, and the restart back into maskrom. Every transfer has a time limit; after one ran
+//! out the handle refuses all calls, because the endpoint is then in an unknown state.
 
+#[cfg(windows)]
+use super::usbscan::Device;
 use crate::disk::{Disk, SECTOR};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rockfile::boot::{
     RkBootEntry, RkBootEntryBytes, RkBootHeader, RkBootHeaderBytes, RkBootHeaderEntry,
 };
+#[cfg(not(windows))]
+use rockusb::nusb::Device;
 use rockusb::protocol::ResetOpcode;
 use std::time::Duration;
 
@@ -38,8 +42,17 @@ pub fn chunks(first: u64, len: usize) -> Result<Vec<(u32, std::ops::Range<usize>
     Ok(out)
 }
 
+/// Opens the device; sends nothing of its own to it.
+async fn open_device(info: nusb::DeviceInfo) -> Result<Device> {
+    #[cfg(windows)]
+    let opened = super::usbscan::open(&info);
+    #[cfg(not(windows))]
+    let opened = Device::from_usb_device_info(info).await;
+    opened.map_err(|e| anyhow!("open the USB device: {e:?}"))
+}
+
 pub struct TronUsb {
-    dev: rockusb::nusb::Device,
+    dev: Device,
     sectors: u64,
     broken: bool,
 }
@@ -74,9 +87,7 @@ pub async fn list() -> Result<Vec<nusb::DeviceInfo>> {
 impl TronUsb {
     /// Opens a device that runs the loader (after load_loader or in loader mode) and reads the flash size.
     pub async fn open(info: nusb::DeviceInfo) -> Result<Self> {
-        let mut dev = rockusb::nusb::Device::from_usb_device_info(info)
-            .await
-            .map_err(|e| anyhow!("open the USB device: {e:?}"))?;
+        let mut dev = open_device(info).await?;
         let mut broken = false;
         let info = limited(&mut broken, "flash info", dev.flash_info()).await?;
         let sectors = u64::from(info.sectors());
@@ -101,9 +112,7 @@ impl TronUsb {
 
 /// Restarts a device in the loader mode of U-Boot into maskrom mode. Writes no flash.
 pub async fn reboot_maskrom(info: nusb::DeviceInfo) -> Result<()> {
-    let mut dev = rockusb::nusb::Device::from_usb_device_info(info)
-        .await
-        .map_err(|e| anyhow!("open the USB device: {e:?}"))?;
+    let mut dev = open_device(info).await?;
     let mut broken = false;
     limited(
         &mut broken,
@@ -122,9 +131,7 @@ pub async fn load_loader(info: nusb::DeviceInfo, boot_file: &[u8]) -> Result<()>
         .context("loader file too short")?
         .try_into()?;
     let head = RkBootHeader::from_bytes(head).context("not a Rockchip boot file")?;
-    let mut dev = rockusb::nusb::Device::from_usb_device_info(info)
-        .await
-        .map_err(|e| anyhow!("open the USB device: {e:?}"))?;
+    let mut dev = open_device(info).await?;
     let mut broken = false;
     for (area, entry) in [(0x471u16, head.entry_471), (0x472, head.entry_472)] {
         for blob in blobs(boot_file, &entry)? {

@@ -155,8 +155,9 @@ The installer downloads the release files into `<backup folder>/release`. To use
 folder after the backup folder in text mode. At its start it also asks GitHub for its own newest version and tells you
 when there is a newer one, unless you give it the files.
 
-On Windows the installer sets up the WinUSB driver once, if the Tron has none yet. Windows shows a prompt for
-permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig does.
+On Windows the installer sets up `usbscan`, a driver Windows brings along, once for the Tron. Windows shows a prompt
+for permission. WinUSB does not do: its start hangs the boot ROM of the Tron. The step uses
+[libwdi](https://github.com/pbatard/libwdi) like Zadig does.
 
 <details>
 <summary><b>What a run does, step by step</b></summary>
@@ -166,7 +167,7 @@ permission. The step uses [libwdi](https://github.com/pbatard/libwdi) like Zadig
    you give it a release folder. It takes the newest stable release, or the newest preview while there is no stable
    one. The download goes through the proxy set on the PC, and where a virus scanner or a company network reads the
    connection, the certificates the PC trusts count. Then checks the PC: room for the backup and the work files.
-2. **Finds the Tron** in its USB mode. On Windows it sets up the WinUSB driver once, if the Tron has none yet.
+2. **Finds the Tron** in its USB mode. On Windows it sets up the USB driver once, if the Tron has none yet.
 3. **Backs it up**: the whole flash once, the system and every boot area a second time, compared by sha256. A backup
    that was started is resumed, never replaced.
 4. **Checks the mower** before anything is written: partition table, vendor version, kernel, the parts MowBite OS
