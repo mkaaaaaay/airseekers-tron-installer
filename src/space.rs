@@ -6,12 +6,13 @@ use crate::store::recorded_in;
 use anyhow::{Result, bail, ensure};
 use std::path::{Path, PathBuf};
 
-/// The folder itself or the nearest one above it that exists.
+/// The folder itself or the nearest one above it that exists; on a drive that is not there, that drive.
 fn existing(dir: &Path) -> PathBuf {
     let mut at = dir.to_path_buf();
     while !at.exists() {
         match at.parent() {
             Some(up) if !up.as_os_str().is_empty() => at = up.to_path_buf(),
+            _ if dir.is_absolute() => return at,
             _ => return PathBuf::from("."),
         }
     }
@@ -246,6 +247,16 @@ mod tests {
             work_bytes,
             work_full_bytes: work_bytes,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_that_is_not_there_has_no_free_space() {
+        let gone = ('E'..='Z')
+            .map(|c| PathBuf::from(format!("{c}:\\")))
+            .find(|d| !d.exists())
+            .unwrap();
+        assert!(free_bytes(&gone.join("backup")).is_err());
     }
 
     #[test]
