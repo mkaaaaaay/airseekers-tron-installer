@@ -27,6 +27,11 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      # Only DLLs every Windows has: no C runtime of Visual Studio.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ! grep -aiqE '(vcruntime|msvcp)[0-9_]+\.dll' target/release/${{ matrix.file }}
       - uses: actions/upload-artifact@v7
         with:
           name: mowbite-installer-${{ matrix.os }}
