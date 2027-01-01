@@ -106,6 +106,8 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 1. **Download** the installer for your PC from the
    [releases](https://github.com/mkaaaaaay/airseekers-tron-installer/releases) of this repo.
    On Windows keep `mowbite-usb-driver.exe` and `libwdi.dll` next to `mowbite-installer.exe`.
+   Edge holds each of the three back, as few people download them: in its download list choose "..." next to the
+   file, "Keep", then the arrow beside "Delete" and "Keep anyway".
 2. **Start it** without arguments. It opens its page in your browser, in English or German as your PC is set.
    The page runs on your own PC only and ends with the installer.
    - Windows may warn about an unknown app, as the files are not code-signed yet: choose "More info", then "Run
