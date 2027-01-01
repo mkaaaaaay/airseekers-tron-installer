@@ -137,20 +137,32 @@ impl Port for UsbPort {
     type Disk = TronUsb;
 
     async fn find(&self) -> Result<Option<Found>> {
-        let all: Vec<_> = usb::list()
+        let mut all: Vec<_> = usb::list()
             .await?
-            .into_iter()
+            .iter()
             .filter(|i| i.vendor_id() == VENDOR && i.product_id() == PRODUCT)
+            .map(|i| Found {
+                mode: mode(i),
+                bus_path: bus_path(i),
+                needs_driver: needs_driver(i),
+            })
             .collect();
-        match all.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(Found {
-                mode: mode(one),
-                bus_path: bus_path(one),
-                needs_driver: needs_driver(one),
-            })),
-            _ => bail!("more than one Rockchip device on USB, keep only the Tron connected"),
-        }
+        // Windows lists a device as USB device only once a driver runs it.
+        #[cfg(windows)]
+        all.extend(
+            super::usb_driver::without_driver(VENDOR, PRODUCT)
+                .into_iter()
+                .map(|id| Found {
+                    mode: UsbMode::Unknown,
+                    bus_path: id,
+                    needs_driver: true,
+                }),
+        );
+        ensure!(
+            all.len() < 2,
+            "more than one Rockchip device on USB, keep only the Tron connected"
+        );
+        Ok(all.pop())
     }
 
     async fn open(&self, found: &Found, loader_sha256: &str) -> Result<TronUsb> {

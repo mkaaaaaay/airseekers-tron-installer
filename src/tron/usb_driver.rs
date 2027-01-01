@@ -31,6 +31,51 @@ pub async fn install() -> Result<()> {
     tokio::task::spawn_blocking(run).await?
 }
 
+/// The devices of this vendor and product on USB that Windows found no driver for, by instance ID.
+#[cfg(windows)]
+pub fn without_driver(vendor: u16, product: u16) -> Vec<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Status,
+        CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL,
+        CM_Locate_DevNodeW, CM_PROB_FAILED_INSTALL, CR_SUCCESS,
+    };
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let filter = wide(&format!("USB\\VID_{vendor:04X}&PID_{product:04X}"));
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    let mut len = 0u32;
+    // SAFETY: filter ends with NUL, len outlives the call.
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut len, filter.as_ptr(), flags) } != CR_SUCCESS {
+        return vec![];
+    }
+    let mut list = vec![0u16; len as usize];
+    // SAFETY: list holds the len characters the call may write.
+    if unsafe { CM_Get_Device_ID_ListW(filter.as_ptr(), list.as_mut_ptr(), len, flags) }
+        != CR_SUCCESS
+    {
+        return vec![];
+    }
+    let no_driver = |id: &String| {
+        let id = wide(id);
+        let (mut node, mut status, mut problem) = (0u32, 0u32, 0u32);
+        // SAFETY: id ends with NUL, the numbers outlive the calls.
+        unsafe {
+            CM_Locate_DevNodeW(&mut node, id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS
+                && CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) == CR_SUCCESS
+                && problem == CM_PROB_FAILED_INSTALL
+        }
+    };
+    instance_ids(&list).into_iter().filter(no_driver).collect()
+}
+
+/// The strings of a Windows list: each ends with NUL, the list with an empty one.
+#[cfg(any(windows, test))]
+fn instance_ids(list: &[u16]) -> Vec<String> {
+    list.split(|c| *c == 0)
+        .take_while(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
 pub const ACCESS_DECLINED: &str = "tron.usb_access_declined";
 pub const ACCESS_FAILED: &str = "tron.usb_access_failed";
 pub const ACCESS_MANUAL: &str = "tron.usb_access_manual";
@@ -186,6 +231,16 @@ mod tests {
                 && e.contains("\\\"usb\\\""),
             "{e}"
         );
+    }
+
+    #[test]
+    fn instance_ids_end_at_the_empty_string() {
+        let ids = |s: &str| instance_ids(&s.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(
+            ids("USB\\A\\1\0USB\\A\\2\0\0rest\0"),
+            ["USB\\A\\1", "USB\\A\\2"]
+        );
+        assert!(ids("\0\0").is_empty() && ids("").is_empty());
     }
 
     #[test]
