@@ -9,7 +9,7 @@ use crate::mower::{
 use crate::run::{Driver, Goal, Next, Step};
 use crate::secret::Secret;
 use crate::store::Store;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::IpAddr;
@@ -18,8 +18,13 @@ use std::time::{Duration, Instant};
 
 /// How often the frame looks for the mower in USB mode, and for its first start on the network.
 const LOOK: Duration = Duration::from_secs(2);
-/// Longer than the trial period of the mower (10 min after its start, then back into USB mode) with its boot.
-const NETWORK_WAIT: Duration = Duration::from_secs(20 * 60);
+/// Longer than the trial period of the mower with its boot: 10 min after a start, about 41 min after the first one
+/// (measured on a Tron), as the first installation holds it. Then the mower is back in USB mode.
+const NETWORK_WAIT: Duration = Duration::from_secs(50 * 60);
+/// A mower that never left USB mode starts nothing.
+const STILL_USB_WAIT: Duration = Duration::from_secs(20 * 60);
+/// A mower is gone from USB a few seconds after its restart; after this the owner restarts it by hand.
+const STILL_USB_HINT: Duration = Duration::from_secs(30);
 /// A mower in its Wi-Fi answers within a minute of its restart (measured on a Tron). After this the owner hears what
 /// to check, and of the setup Wi-Fi the mower opens 3 min after a start without its Wi-Fi.
 const NOT_FOUND_HINT: Duration = Duration::from_secs(2 * 60);
@@ -35,6 +40,8 @@ pub struct Ask {
 /// What the owner chose after a write that did not end or a start that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Back {
+    /// Start the system on the mower once more, without writing.
+    StartAgain,
     Vendor,
     Again,
     /// Write again with another Wi-Fi for the mower.
@@ -49,6 +56,8 @@ pub enum Offer {
     Again,
     /// Writing again with another Wi-Fi as well.
     AgainOrWifi,
+    /// All of them and one more start without writing.
+    StartAgain,
 }
 
 impl Offer {
@@ -59,6 +68,10 @@ impl Offer {
             _ if wifi => Offer::AgainOrWifi,
             _ => Offer::Again,
         }
+    }
+
+    pub fn wifi(self) -> bool {
+        matches!(self, Offer::AgainOrWifi | Offer::StartAgain)
     }
 }
 
@@ -151,7 +164,12 @@ pub fn not_found_lines(help: &NotFound) -> Vec<String> {
     };
     [
         "frame.not_found",
-        "frame.not_found_same_net",
+        // Not typed when the run goes on at its first start.
+        if help.wifi.is_empty() {
+            "frame.not_found_net"
+        } else {
+            "frame.not_found_same_net"
+        },
         "frame.not_found_phone",
         "frame.not_found_setup",
         "frame.not_found_falls_back",
@@ -211,13 +229,15 @@ impl Owner for Terminal {
                     Offer::Back => "frame.back_keys",
                     Offer::Again => "frame.write_or_back_keys",
                     Offer::AgainOrWifi => "frame.write_wifi_or_back_keys",
+                    Offer::StartAgain => "frame.start_write_wifi_or_back_keys",
                 })
             );
             let _ = std::io::stdout().flush();
             match line()?.as_str() {
                 "w" if offer != Offer::Back => return Some(Back::Again),
                 "b" => return Some(Back::Vendor),
-                "n" if offer == Offer::AgainOrWifi => return Some(Back::OtherWifi),
+                "n" if offer.wifi() => return Some(Back::OtherWifi),
+                "s" if offer == Offer::StartAgain => return Some(Back::StartAgain),
                 _ => {}
             }
         }
@@ -566,15 +586,21 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.switch_off_on",
-        "Geschrieben und geprüft, aber der Mäher startete nicht von selbst neu: das Kabel abziehen, den Mäher aus- \
-         und wieder einschalten.",
-        "Written and checked, but the mower did not restart by itself: unplug the cable, switch the mower off and \
-         on.",
+        "Geschrieben ist alles, aber der Mäher startet nicht von selbst neu: das Kabel abziehen, den Mäher aus- und \
+         wieder einschalten.",
+        "Everything is written, but the mower does not restart by itself: unplug the cable, switch the mower off \
+         and on.",
     ),
     (
         "frame.network",
         "Der Mäher startet MowBite OS, meist dauert das etwa eine Minute. Der Installer sucht ihn im Netz.",
         "The mower starts MowBite OS, mostly within a minute. Looking for it on the network.",
+    ),
+    (
+        "frame.network_windows",
+        "Fragt Windows, ob der Installer ins Netzwerk darf: „Zulassen“ wählen, sonst findet er den Mäher nicht.",
+        "Should Windows ask whether the installer may use the network: choose \"Allow\", else it does not find the \
+         mower.",
     ),
     (
         "frame.network_busy",
@@ -605,6 +631,13 @@ const FRAME: &[(&str, &str, &str)] = &[
         "Not found yet. What you can check:",
     ),
     (
+        "frame.not_found_net",
+        "Ist dieser PC im selben Netz wie der Mäher? Aus einem Gast-WLAN oder einem anderen Netz findet der \
+         Installer ihn nicht.",
+        "Is this PC on the same network as the mower? From a guest Wi-Fi or another network the installer does not \
+         find it.",
+    ),
+    (
         "frame.not_found_same_net",
         "Ist dieser PC im selben Netz wie das WLAN „{wifi}“? Aus einem Gast-WLAN oder einem anderen Netz findet der \
          Installer den Mäher nicht.",
@@ -630,12 +663,13 @@ const FRAME: &[(&str, &str, &str)] = &[
     ),
     (
         "frame.not_found_falls_back",
-        "Ohne Bestätigung geht der Mäher etwa 10 Minuten nach seinem Start von selbst zurück in den USB-Modus. Das \
-         Kabel stecken lassen: der Installer bietet dann an, mit einem anderen WLAN neu zu schreiben oder das \
-         Original-System zurückzuschreiben.",
-        "Without a confirmed start the mower goes back into USB mode by itself about 10 minutes after its start. \
-         Leave the cable in: the installer then offers to write again with another Wi-Fi or to write the \
-         original system back.",
+        "Ohne Bestätigung geht der Mäher von selbst zurück in den USB-Modus: nach dem ersten Start in etwa 40 \
+         Minuten, nach jedem weiteren in etwa 10. Das Kabel stecken lassen: der Installer bietet dann an, ihn \
+         noch einmal zu starten, mit einem anderen WLAN neu zu schreiben oder das Original-System \
+         zurückzuschreiben.",
+        "Without a confirmed start the mower goes back into USB mode by itself: about 40 minutes after its first \
+         start, about 10 after a later one. Leave the cable in: the installer then offers to start it once more, \
+         to write again with another Wi-Fi or to write the original system back.",
     ),
     ("frame.wifi_name", "WLAN-Name", "Wi-Fi name"),
     (
@@ -749,6 +783,25 @@ const FRAME: &[(&str, &str, &str)] = &[
         "frame.write_wifi_or_back_keys",
         "MowBite OS neu schreiben (w), mit anderem WLAN neu schreiben (n) oder zurück zum Original-System (b)?",
         "Write MowBite OS again (w), write it again with another Wi-Fi (n) or go back to the original system (b)?",
+    ),
+    (
+        "frame.start_write_wifi_or_back_keys",
+        "Noch einmal starten ohne zu schreiben (s), MowBite OS neu schreiben (w), mit anderem WLAN neu schreiben (n) \
+         oder zurück zum Original-System (b)?",
+        "Start once more without writing (s), write MowBite OS again (w), write it again with another Wi-Fi (n) or go \
+         back to the original system (b)?",
+    ),
+    (
+        "frame.answer_start_again",
+        "Noch einmal starten",
+        "Start once more",
+    ),
+    (
+        "frame.hint_start_again",
+        "Schreibt nichts. Findet der Installer den Mäher wieder nicht: den Start innerhalb von 10 Minuten in der App \
+         bestätigen.",
+        "Writes nothing. Should the installer not find the mower again: confirm the start in the app within 10 \
+         minutes.",
     ),
     (
         "frame.answer_other_wifi",
@@ -983,7 +1036,7 @@ pub async fn run<M: Mower, F: FirstStart>(
     let root = store.root().to_path_buf();
     let texts = mower.texts();
     let mut driver = Driver::open(mower, &root, goal)?;
-    if driver.run.step == Step::Connect {
+    if matches!(driver.run.step, Step::Connect | Step::FirstStart) {
         owner.goal(driver.seen());
     }
     if goal == Goal::Back
@@ -1151,7 +1204,16 @@ pub async fn run<M: Mower, F: FirstStart>(
             }
             Next::SwitchOffAndOn => owner.waits(word("frame.switch_off_on")),
             Next::Network => {
-                let mut shown = word("frame.network").to_owned();
+                let search = if cfg!(windows) {
+                    format!(
+                        "{} {}",
+                        word("frame.network"),
+                        word("frame.network_windows")
+                    )
+                } else {
+                    word("frame.network").to_owned()
+                };
+                let mut shown = search.clone();
                 owner.waits(&shown);
                 let since = tokio::time::Instant::now();
                 let mut hinted = false;
@@ -1181,8 +1243,12 @@ pub async fn run<M: Mower, F: FirstStart>(
                         Err(error) => format!("{error:#}"),
                     };
                     log.info("first_start_wait", &why);
+                    let waited = since.elapsed();
                     let text = match first.reached() {
-                        None => word("frame.network").to_owned(),
+                        None if !driver.run.left_usb && waited >= STILL_USB_HINT => {
+                            word("frame.switch_off_on").to_owned()
+                        }
+                        None => search.clone(),
                         Some(addr) => {
                             let code = if why.starts_with("BUSY") {
                                 "frame.network_busy"
@@ -1199,7 +1265,6 @@ pub async fn run<M: Mower, F: FirstStart>(
                         owner.waits(&text);
                         shown = text;
                     }
-                    let waited = since.elapsed();
                     let lost = first.reached().is_none();
                     if lost != hinted && (!lost || waited >= NOT_FOUND_HINT) {
                         let sheet = root.join(crate::cli::SHEET);
@@ -1212,7 +1277,12 @@ pub async fn run<M: Mower, F: FirstStart>(
                         owner.not_found(lost.then_some(&help));
                         hinted = lost;
                     }
-                    if waited >= NETWORK_WAIT {
+                    let patience = if driver.run.left_usb {
+                        NETWORK_WAIT
+                    } else {
+                        STILL_USB_WAIT
+                    };
+                    if waited >= patience {
                         owner.end(
                             false,
                             word(if driver.run.left_usb {
@@ -1231,18 +1301,36 @@ pub async fn run<M: Mower, F: FirstStart>(
                     told = tell_channel(first, inputs.channel, &log).await;
                     driver.started()?;
                 } else {
-                    // Back in USB mode: write again, with another Wi-Fi, or go back.
+                    // Back in USB mode: start once more, write again, with another Wi-Fi, or go back.
                     let why = match refused {
                         Some(why) => word("frame.back_in_usb_reached").replace("{why}", &why),
                         None => word("frame.back_in_usb").to_owned(),
                     };
                     owner.say(&why);
-                    if !choose(
-                        &mut driver,
-                        inputs,
-                        owner.back(&why, Offer::of(goal, true)),
-                        typed,
-                    )? {
+                    let offer = if goal != Goal::Back && driver.may_start_again() {
+                        Offer::StartAgain
+                    } else {
+                        Offer::of(goal, true)
+                    };
+                    let chosen = owner.back(&why, offer);
+                    if chosen == Some(Back::StartAgain) {
+                        let mut ctx = Ctx {
+                            store,
+                            work,
+                            tables,
+                            progress,
+                            cancel,
+                            log: &log,
+                            written: driver.run.last_written(),
+                        };
+                        // Without a restart from here the wait for the network asks the owner to do it by hand.
+                        match driver.start_again(&mut ctx).await {
+                            Ok(()) => log.info("first_start", "started once more"),
+                            Err(error) => log.info("error", &format!("{error:#}")),
+                        }
+                        continue;
+                    }
+                    if !choose(&mut driver, inputs, chosen, typed)? {
                         return leave(&mut driver, owner);
                     }
                     waiting_since = None;
@@ -1370,9 +1458,11 @@ fn choose<M: Mower>(
         return Ok(false);
     };
     match back {
+        Back::StartAgain => bail!("only offered after a failed start"),
         Back::Vendor => driver.choose(true)?,
-        Back::Again => driver.choose(false)?,
-        Back::OtherWifi => {
+        // Without its Wi-Fi the run went on at its first start: an image needs one.
+        Back::Again if !inputs.wifi.name.is_empty() => driver.choose(false)?,
+        Back::Again | Back::OtherWifi => {
             let Ok(wifi) = typed.wifi() else {
                 return Ok(false);
             };
@@ -1601,7 +1691,7 @@ mod tests {
             let owner = Script::agreeing();
             let first = Confirms::new(vec![]);
             assert!(start(&mut w, &fake, &owner, chosen, &first).await.unwrap());
-            assert!(owner.goals.borrow().is_empty());
+            assert_eq!(*owner.goals.borrow(), [closed]);
             let ended = owner.ended.borrow();
             let repaired = ended.iter().any(|line| line == word("frame.after_repair"));
             assert_eq!(repaired, closed == Goal::Repair);
@@ -1781,7 +1871,7 @@ mod tests {
         owner.backs.borrow_mut().push(Back::OtherWifi);
         let not_yet = vec![Some("not found".to_string()); 5];
         assert!(go(&mut w, &fake, &owner, not_yet).await.unwrap());
-        assert_eq!(*owner.offers.borrow(), [Offer::AgainOrWifi]);
+        assert_eq!(*owner.offers.borrow(), [Offer::StartAgain]);
         assert_eq!(w.inputs.wifi.name, "Gast");
         assert_eq!(w.inputs.wifi.key.expose(), "anderes123");
         assert!(w.inputs.wifi.hidden);
@@ -1789,6 +1879,83 @@ mod tests {
             (fake.ran("prepare"), fake.ran("write"), fake.ran("back")),
             (2, 2, 0)
         );
+    }
+
+    // The mower fell back into USB mode with its system whole: one more start needs no write, a second one is not on
+    // offer.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_start_is_tried_once_more_without_writing() {
+        for (by_hand, seen) in [
+            // Gone after the write, back; gone after the restart, back again.
+            (false, vec![false, true, true, false, true]),
+            // The restart from here fails: the mower stays listed until the owner switches it off and on.
+            (
+                true,
+                [vec![false, true], vec![true; 40], vec![false, true]].concat(),
+            ),
+        ] {
+            let mut w = World::new();
+            let fake = Fake::default();
+            *fake.seen.borrow_mut() = seen;
+            if by_hand {
+                *fake.restart_error.borrow_mut() = Some(anyhow::anyhow!("USB timeout"));
+            }
+            let owner = Script::agreeing();
+            *owner.backs.borrow_mut() = vec![Back::StartAgain, Back::Vendor];
+            let never = vec![Some("not found".to_string()); 1000];
+            assert!(go(&mut w, &fake, &owner, never).await.unwrap());
+            assert_eq!(
+                *owner.offers.borrow(),
+                [Offer::StartAgain, Offer::AgainOrWifi]
+            );
+            assert_eq!(
+                (fake.ran("restart"), fake.ran("write"), fake.ran("back")),
+                (1, 1, 1)
+            );
+            let asked_by_hand = owner
+                .said
+                .borrow()
+                .iter()
+                .any(|s| s == word("frame.switch_off_on"));
+            assert_eq!(asked_by_hand, by_hand);
+        }
+    }
+
+    // The trial period of the first start takes 41 min: a mower that comes back after it still finds the installer.
+    #[tokio::test(start_paused = true)]
+    async fn the_installer_outwaits_the_trial_period() {
+        let mut w = World::new();
+        let fake = Fake::default();
+        let mut seen = vec![false; 45 * 60 / LOOK.as_secs() as usize];
+        seen.push(true);
+        *fake.seen.borrow_mut() = seen;
+        let owner = Script::agreeing();
+        let never = vec![Some("not found".to_string()); 2000];
+        assert!(!go(&mut w, &fake, &owner, never).await.unwrap());
+        assert_eq!(*owner.offers.borrow(), [Offer::StartAgain]);
+    }
+
+    // Started again with the folder of a written install: no Wi-Fi was typed, writing again asks for it.
+    #[tokio::test(start_paused = true)]
+    async fn going_on_at_the_first_start_asks_for_the_wifi_only_to_write() {
+        for (choice, writes, wifi) in [(Back::StartAgain, 0, ""), (Back::Again, 1, "Gast")] {
+            let mut w = World::new();
+            let fake = Fake::default();
+            let mut d = Driver::open(&fake, &w.root(), Goal::Install).unwrap();
+            w.after_yes(&mut d).await.unwrap();
+            assert!(!d.back_in_usb().await.unwrap());
+            drop(d);
+            assert!(crate::run::Run::waits_for_start(&w.root()));
+            fake.calls.borrow_mut().clear();
+            w.inputs.wifi.name.clear();
+            *fake.seen.borrow_mut() = vec![true, false];
+            let owner = Script::agreeing();
+            owner.backs.borrow_mut().push(choice);
+            assert!(go(&mut w, &fake, &owner, vec![]).await.unwrap());
+            assert_eq!(fake.ran("write"), writes, "{choice:?}");
+            assert_eq!(w.inputs.wifi.name, wifi);
+            assert!(!crate::run::Run::waits_for_start(&w.root()));
+        }
     }
 
     async fn found_at(at: Option<IpAddr>, help: Option<Help>) -> Script {
@@ -1865,7 +2032,7 @@ mod tests {
         assert_eq!(fake.ran("back"), 0);
     }
 
-    // The trial period ends after 10 min and the mower comes back in USB mode: the frame sees it while it waits.
+    // The trial period ends and the mower comes back in USB mode: the frame sees it while it waits.
     #[tokio::test(start_paused = true)]
     async fn back_in_usb_while_waiting_for_the_network() {
         let mut w = World::new();

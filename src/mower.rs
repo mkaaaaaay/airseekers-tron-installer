@@ -390,6 +390,8 @@ pub trait Mower {
         ctx: &mut Ctx<'_>,
     ) -> Result<()>;
     async fn start_seen(&self) -> Result<StartSeen>;
+    /// Restarts the device out of USB mode into the system on it; writes nothing.
+    async fn restart(&self, dev: Self::Device) -> Result<()>;
     /// Checks that the backup belongs to this device, then writes back what this folder wrote.
     async fn back(&self, dev: Self::Device, backup: &Backup, ctx: &mut Ctx<'_>) -> Result<()>;
 }

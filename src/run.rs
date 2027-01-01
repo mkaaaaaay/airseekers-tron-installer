@@ -91,6 +91,9 @@ pub struct Run {
     /// After the restart the mower was gone from USB once; only coming back after that is a failed start.
     #[serde(default)]
     pub left_usb: bool,
+    /// The start that failed after the last write was tried once more.
+    #[serde(default)]
+    pub started_again: bool,
     /// This install writes over MowBite OS.
     #[serde(default)]
     pub repairs: bool,
@@ -105,6 +108,13 @@ struct Described {
 }
 
 impl Run {
+    /// Whether an install of this folder is written and only waits for its first start: no Wi-Fi is needed to go on.
+    pub fn waits_for_start(store_root: &Path) -> bool {
+        Run::load(store_root).ok().flatten().is_some_and(|run| {
+            run.goal == Goal::Install && run.step == Step::FirstStart && !run.writing
+        })
+    }
+
     /// What this folder last wrote on the device.
     pub fn last_written(&self) -> Written {
         match (self.writing, self.wrote, self.went_back) {
@@ -129,6 +139,7 @@ impl Run {
             wrote: false,
             went_back: false,
             left_usb: false,
+            started_again: false,
             repairs: false,
         }
     }
@@ -398,11 +409,7 @@ impl<'m, M: Mower> Driver<'m, M> {
             return Ok(Next::UsbDriver);
         }
         let (mut dev, identity) = self.mower.open(&found, ctx).await?;
-        if let Some(known) = &self.run.identity
-            && (known.serial_hash != identity.serial_hash || known.table != identity.table)
-        {
-            bail!("frame.other_mower");
-        }
+        self.same_mower(&identity)?;
         self.run.identity = Some(identity);
         let prepared = self.run.plan.as_ref().is_some_and(|p| p.image.exists());
         let next = match self.run.goal {
@@ -420,6 +427,15 @@ impl<'m, M: Mower> Driver<'m, M> {
         self.dev = Some(dev);
         self.to(next)?;
         Ok(Next::Go)
+    }
+
+    fn same_mower(&self, identity: &Identity) -> Result<()> {
+        if let Some(known) = &self.run.identity
+            && (known.serial_hash != identity.serial_hash || known.table != identity.table)
+        {
+            bail!("frame.other_mower");
+        }
+        Ok(())
     }
 
     fn stopped(&mut self, findings: Vec<Finding>) -> Result<Next> {
@@ -470,6 +486,7 @@ impl<'m, M: Mower> Driver<'m, M> {
         self.run.wrote = true;
         self.run.went_back = self.run.goal == Goal::Back;
         self.run.left_usb = false;
+        self.run.started_again = false;
         self.run.discard_plan();
         self.to(after)
     }
@@ -487,6 +504,26 @@ impl<'m, M: Mower> Driver<'m, M> {
             }
             StartSeen::UsbAgain(_) => Ok(self.run.left_usb),
         }
+    }
+
+    /// Whether a failed start may be tried once more without writing. Only once: the mower counts the starts of its
+    /// trial period, the third one ends in USB mode at once.
+    pub fn may_start_again(&self) -> bool {
+        self.run.step == Step::FirstStart && !self.run.started_again
+    }
+
+    /// Restarts the mower, back in USB mode, into the system it has. After an error the owner can still do it by
+    /// hand: either way the run waits for the first start again.
+    pub async fn start_again(&mut self, ctx: &mut Ctx<'_>) -> Result<()> {
+        ensure!(self.may_start_again(), "the start was tried again already");
+        self.run.started_again = true;
+        self.run.left_usb = false;
+        self.run.save(&self.root)?;
+        let found = self.mower.detect().await?;
+        let found = found.context("the mower is not in USB mode any more")?;
+        let (dev, identity) = self.mower.open(&found, ctx).await?;
+        self.same_mower(&identity)?;
+        self.mower.restart(dev).await
     }
 
     /// The owner agreed to the write.

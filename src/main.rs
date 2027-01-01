@@ -140,6 +140,7 @@ fn start_args(params: &Value) -> Result<(Args, Option<Wifi>), &'static str> {
         return Err("frame.store_foreign");
     }
     let wifi = goal.installs().then(|| wifi_of(params));
+    let wifi = wifi.filter(|_| !Run::waits_for_start(&store));
     if wifi.as_ref().is_some_and(|wifi| wifi.name.is_empty()) {
         return Err("frame.wifi_missing");
     }

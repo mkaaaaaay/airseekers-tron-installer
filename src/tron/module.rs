@@ -632,6 +632,10 @@ impl<P: Port> Mower for Tron<P> {
         })
     }
 
+    async fn restart(&self, dev: Self::Device) -> Result<()> {
+        self.port.restart(dev.disk).await
+    }
+
     async fn back(&self, mut dev: Self::Device, b: &Backup, ctx: &mut Ctx<'_>) -> Result<()> {
         ctx.progress.step("tron.check_backup");
         let table = read_table(&mut dev.disk).await.context(NothingWritten)?;

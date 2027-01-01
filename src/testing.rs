@@ -53,6 +53,8 @@ pub struct Fake {
     pub seen: RefCell<Vec<bool>>,
     /// The error the next write or back ends with.
     pub write_error: RefCell<Option<anyhow::Error>>,
+    /// The error the next restart ends with.
+    pub restart_error: RefCell<Option<anyhow::Error>>,
     /// detect finds the mower without its driver until install_usb_driver ran.
     pub no_driver: RefCell<bool>,
     /// Where prepare leaves its image; nowhere when empty.
@@ -165,6 +167,10 @@ impl Mower for Fake {
             bail!("the cable came off");
         }
         self.write_error.borrow_mut().take().map_or(Ok(()), Err)
+    }
+    async fn restart(&self, _: ()) -> Result<()> {
+        self.calls.borrow_mut().push("restart");
+        self.restart_error.borrow_mut().take().map_or(Ok(()), Err)
     }
     async fn start_seen(&self) -> Result<StartSeen> {
         let next = {

@@ -22,6 +22,7 @@ const T = {
   goal_status: ["Mäher im Netz prüfen", "Check the mower on the network"],
   goal_status_text: ["Sucht deinen Mäher im Heimnetz und zeigt, ob MowBite OS läuft und was zu tun ist. Ohne Kabel, ändert nichts.",
     "Looks for your mower on the home network and shows whether MowBite OS runs and what is left to do. No cable, changes nothing."],
+  go_on: ["Weitermachen", "Go on"],
   go_install: ["Sichern und installieren", "Back up and install"],
   go_check: ["Sichern und prüfen", "Back up and check"],
   go_repair: ["Prüfen und neu schreiben", "Check and write again"],
@@ -34,6 +35,8 @@ const T = {
   store_pick: ["Auswählen…", "Choose…"],
   store_picking: ["Das Auswahlfenster ist offen, vielleicht hinter dem Browser.",
     "The window to choose is open, maybe behind the browser."],
+  store_started: ["Auf diese Tron ist MowBite OS schon geschrieben, nur ihr erster Start ist noch nicht bestätigt. Der Installer macht dort weiter.",
+    "MowBite OS is on this Tron already, only its first start is not confirmed yet. The installer goes on there."],
   store_space: ["Frei: {free} GB, nötig: etwa {need} GB", "Free: {free} GB, needed: about {need} GB"],
   store_hint: ["Hier liegen die Sicherung mit den Schlüsseln und dem WLAN der Tron: nicht weitergeben.",
     "The backup with the keys and Wi-Fi of the Tron goes here: keep it to yourself."],
@@ -196,12 +199,15 @@ function renderStart(s) {
   $("store_pick").disabled = !!s.picking || sending;
   $("store_picking").hidden = !s.picking;
   $("store_hint").textContent = t("store_hint");
-  $("wifi_form").hidden = !INSTALLS.includes(goal);
+  // Written already, only its first start is open: nothing to type.
+  const goesOn = INSTALLS.includes(goal) && !!space?.started;
+  $("wifi_form").hidden = !INSTALLS.includes(goal) || goesOn;
+  $("store_started").hidden = !goesOn;
   $("store_form").hidden = goal === "status";
   $("status_form").hidden = goal !== "status";
   $("start_error").hidden = !s.start_error;
   $("start_error").replaceChildren(...withCode(pick(s.start_error?.text), s.start_error?.code));
-  $("go").textContent = s.looking ? t("looking") : goal ? t("go_" + goal) : t("go_choose");
+  $("go").textContent = s.looking ? t("looking") : goesOn ? t("go_on") : goal ? t("go_" + goal) : t("go_choose");
   $("go").className = goal ? "button primary" : "button";
   $("go").disabled = !goal || sending || !!s.looking;
 }

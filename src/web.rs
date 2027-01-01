@@ -581,7 +581,8 @@ fn answer(request: &Request, port: u16, key: &str, shared: &Shared) -> Reply {
                     return match crate::space::rooms(&store, &work, need).as_deref() {
                         Ok([room]) if store.is_absolute() => Reply::json(
                             serde_json::to_vec(
-                                &serde_json::json!({ "free": room.free, "need": room.need }),
+                                &serde_json::json!({ "free": room.free, "need": room.need,
+                                    "started": crate::run::Run::waits_for_start(&store) }),
                             )
                             .unwrap(),
                         ),
@@ -887,6 +888,13 @@ impl Owner for PageOwner {
             word("frame.answer_back"),
             Some(word("frame.hint_back")),
         )];
+        if offer == Offer::StartAgain {
+            answers.push(Self::answer(
+                "start",
+                word("frame.answer_start_again"),
+                Some(word("frame.hint_start_again")),
+            ));
+        }
         if offer != Offer::Back {
             answers.push(Self::answer(
                 "write",
@@ -894,7 +902,7 @@ impl Owner for PageOwner {
                 Some(word("frame.hint_write_again")),
             ));
         }
-        if offer == Offer::AgainOrWifi {
+        if offer.wifi() {
             answers.push(Self::answer(
                 "wifi",
                 word("frame.answer_other_wifi"),
@@ -904,6 +912,7 @@ impl Owner for PageOwner {
         self.ask("bad", text, vec![], answers, None)
             .map(|a| match a {
                 "back" => Back::Vendor,
+                "start" => Back::StartAgain,
                 "wifi" => Back::OtherWifi,
                 _ => Back::Again,
             })

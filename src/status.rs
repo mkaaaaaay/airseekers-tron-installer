@@ -512,9 +512,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "status.trial",
-        "Der erste Start ist noch nicht bestätigt. Ohne Bestätigung geht der Mäher nach etwa 10 Minuten zurück in den \
-         USB-Modus.",
-        "The first start is not confirmed yet. Without it the mower goes back into USB mode after about 10 minutes.",
+        "Der erste Start ist noch nicht bestätigt. Ohne Bestätigung geht der Mäher von selbst zurück in den USB-Modus.",
+        "The first start is not confirmed yet. Without it the mower goes back into USB mode by itself.",
     ),
     (
         "status.hardware",

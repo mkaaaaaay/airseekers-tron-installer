@@ -406,12 +406,16 @@ fn for_install(
     inputs: &mut Inputs,
 ) -> Result<()> {
     let setup = setup(store)?;
+    let waits = Run::waits_for_start(store);
     owner.say(
         &text::word("frame.mower_name")
             .replace("{name}", &setup.name)
             .replace("{sheet}", &store.join(SHEET).display().to_string()),
     );
-    inputs.wifi = wifi()?;
+    // Asked later if the owner chooses to write again.
+    if !waits {
+        inputs.wifi = wifi()?;
+    }
     inputs.device_name = setup.name;
     inputs.setup_wifi_key = setup.key;
     inputs.install_id = setup.install_id;
