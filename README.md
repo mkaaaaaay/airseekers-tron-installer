@@ -111,7 +111,8 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 2. **Start it** without arguments. It opens its page in your browser, in English or German as your PC is set.
    The page runs on your own PC only and ends with the installer.
    - Windows may warn about an unknown app, as the files are not code-signed yet: choose "More info", then "Run
-     anyway". If the firewall asks, allow the installer on private networks, it looks for the mower there.
+     anyway". The warning comes once more when the installer sets up the USB driver. If the firewall asks, allow
+     the installer on private networks, it looks for the mower there.
    - On Linux make the file executable and start it in a terminal: `chmod +x mowbite-installer`, then
      `./mowbite-installer`.
 3. **Choose what it should do** and the backup folder: install MowBite OS, back up and check only (writes nothing to
