@@ -506,6 +506,11 @@ const FRAME: &[(&str, &str, &str)] = &[
          permission.",
     ),
     (
+        "frame.usb_driver_waits",
+        "Windows richtet den USB-Treiber ein. Das dauert bis zu einer Minute.",
+        "Windows sets up the USB driver. This takes up to a minute.",
+    ),
+    (
         "frame.usb_access",
         "Damit der Installer die Tron über USB erreicht, legt er eine Regel für Linux an. Dafür fragt das System \
          einmal nach deinem Passwort.",
@@ -1103,6 +1108,9 @@ pub async fn run<M: Mower, F: FirstStart>(
                     no: word("frame.answer_stop"),
                 }) {
                     return leave(&mut driver, owner);
+                }
+                if cfg!(windows) {
+                    owner.waits(word("frame.usb_driver_waits"));
                 }
                 if let Err(error) = mower.install_usb_driver().await {
                     owner.error(&explain(texts, &error));

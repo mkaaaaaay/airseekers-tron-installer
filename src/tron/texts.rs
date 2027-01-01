@@ -47,8 +47,10 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "tron.usb_driver_missing",
-        "Das Hilfsprogramm für den USB-Treiber fehlt. Den Installer vollständig aus dem ZIP-Archiv entpacken.",
-        "The helper for the USB driver is missing. Unpack the whole ZIP archive of the installer.",
+        "Das Hilfsprogramm für den USB-Treiber fehlt. mowbite-usb-driver.exe und libwdi.dll gehören in denselben \
+         Ordner wie mowbite-installer.exe.",
+        "The helper for the USB driver is missing. mowbite-usb-driver.exe and libwdi.dll belong in the same folder as \
+         mowbite-installer.exe.",
     ),
     (
         "tron.compare_device",
@@ -269,9 +271,9 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.report",
         "Diesen Stand hat uns noch niemand gemeldet. Schick uns bitte die Angaben in der Klammer, dann nehmen wir \
-         ihn auf: https://github.com/mkaaaaaay/mowbite-installer/issues",
+         ihn auf: https://github.com/mkaaaaaay/airseekers-tron-installer/issues",
         "Nobody has reported this stand to us yet. Please send us what is in the brackets, then we add it: \
-         https://github.com/mkaaaaaay/mowbite-installer/issues",
+         https://github.com/mkaaaaaay/airseekers-tron-installer/issues",
     ),
     (
         "tron.vendor_unknown",
@@ -280,12 +282,12 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "tron.before_install",
-        "Vorher: Hersteller-Software 1.3.32 oder 1.3.33 auf der Tron (der Installer prüft das), Akku mindestens halb \
-         voll, etwa {need} GB frei im Sicherungsordner (auf einem Laufwerk mit exFAT {need_full} GB). Mit der \
+        "Vorher: Hersteller-Software 1.3.32, 1.3.33 oder 1.3.6 auf der Tron (der Installer prüft das), Akku mindestens \
+         halb voll, etwa {need} GB frei im Sicherungsordner (auf einem Laufwerk mit exFAT {need_full} GB). Mit der \
          Sicherung kommt das Original-System jederzeit zurück. Bricht etwas ab, den Installer mit demselben Ordner neu \
          starten.",
-        "Before you start: vendor software 1.3.32 or 1.3.33 on the Tron (the installer checks this), battery at least \
-         half full, about {need} GB free in the backup folder ({need_full} GB on a drive with exFAT). The backup \
+        "Before you start: vendor software 1.3.32, 1.3.33 or 1.3.6 on the Tron (the installer checks this), battery at \
+         least half full, about {need} GB free in the backup folder ({need_full} GB on a drive with exFAT). The backup \
          brings the original system back at any time. Should something break off, start the installer again with the \
          same folder.",
     ),
@@ -310,9 +312,9 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     (
         "tron.before_back",
         "Vorher: den Sicherungsordner dieser Tron wählen (der Installer prüft, ob er passt), Akku mindestens halb \
-         voll. Zurückschreiben ist bisher nur unter Linux erprobt.",
+         voll.",
         "Before you start: choose the backup folder of this Tron (the installer checks that it fits), battery at \
-         least half full. Writing back has been tried on Linux only so far.",
+         least half full.",
     ),
     (
         "tron.wifi_name_bad",

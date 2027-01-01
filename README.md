@@ -81,7 +81,7 @@ the [MowBite Discord](https://discord.gg/VpPFRx9Ce4).
 ## What you need
 
 - A PC with Windows 10 or 11 (x64) or Linux (x86_64), with internet for the download. macOS is not supported.
-- The Tron on vendor software up to 1.3.33. The installer checks the mower before it writes anything and warns on a
+- The Tron on vendor software 1.3.32, 1.3.33 or 1.3.6. The installer checks the mower before it writes anything and warns on a
   version it does not know.
 - Free space: about 25 GB for the backup and 3 GB for work files. Work files take 17 GB on a disk with exFAT, and
   on Linux with NTFS. Both can be on an external disk, but not on one with FAT32.
