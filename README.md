@@ -178,10 +178,11 @@ for permission. WinUSB does not do: its start hangs the boot ROM of the Tron. Th
    loader is never written. If an update in the app has put the kernel of MowBite on the mower, a repair first puts
    the original kernel from your backup back.
 6. **First start**: the mower joins your Wi-Fi and installs the OS, the planner and the app from what the installer
-   gave it, without the internet. The installer finds it in your network and confirms the start. If the Wi-Fi does not
-   work, the mower opens a setup Wi-Fi of its own. Its name and key are on a sheet in the backup folder. Installed from
-   a preview, the mower is offered previews as updates too. Change that in the app under Settings › Software and data ›
-   Updates.
+   gave it, without the internet. The installer finds it in your network and confirms the start. Without that the
+   mower goes back into USB mode after a while, and the installer offers to start it again without a new write. If the
+   Wi-Fi does not work, the mower opens a setup Wi-Fi of its own. Its name and key are on a sheet in the backup folder.
+   Installed from a preview, the mower is offered previews as updates too. Change that in the app under Settings ›
+   Software and data › Updates.
 7. **Hands over to the app**: map, RTK and the safety measurement follow in the setup of the MowBite app.
 
 </details>
@@ -248,7 +249,7 @@ mowbite-installer back <backup folder>
 
 It writes the system partition from your backup, and the kernel areas if an update changed them, after checking that
 the backup belongs to this mower. Connect the Tron as for the installation. Writing the vendor system back has been
-tested on Linux. Should it fail on Windows, write it back from a Linux PC.
+tested on a mower from Linux and from Windows 11 in a virtual machine.
 
 To install MowBite OS again later, choose a new, empty backup folder: once the vendor system has started, this backup
 no longer matches the mower.
