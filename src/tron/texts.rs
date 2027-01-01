@@ -255,8 +255,8 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "tron.modem_known",
-        "MowBite OS unterstützt dieses Mobilfunk-Modem.",
-        "MowBite OS supports this mobile modem.",
+        "MowBite OS unterstützt dieses Mobilfunk-Modem. Mobilfunk geht, sobald in der App der MowBite Kernel installiert ist.",
+        "MowBite OS supports this mobile modem. Mobile data works once the MowBite Kernel is installed in the app.",
     ),
     (
         "tron.modem_other",

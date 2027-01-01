@@ -185,7 +185,9 @@ pub fn check_device(c: &mut Checked, version: Option<&str>, device: &Device) {
         Corrections::Unknown => c.info("tron.rtk_unknown", rtk),
     }
     match device.modem {
-        Some(Modem::Eg25) => c.info("tron.modem_known", Modem::Eg25.to_string()),
+        Some(known @ (Modem::Eg25 | Modem::Ec200a)) => {
+            c.info("tron.modem_known", known.to_string())
+        }
         Some(other) => c.info("tron.modem_other", other.to_string()),
         None => c.info("tron.modem_unknown", ""),
     }
@@ -501,7 +503,7 @@ mod tests {
             (
                 Some("0.9.50"),
                 Some(Modem::Ec200a),
-                ["info tron.rtk_network", "info tron.modem_other"],
+                ["info tron.rtk_network", "info tron.modem_known"],
             ),
             (
                 Some("0.9.33"),
@@ -512,6 +514,11 @@ mod tests {
                 Some("0.8.30"),
                 Some(Modem::Eg25),
                 ["warn tron.rtk_station", "info tron.modem_known"],
+            ),
+            (
+                Some("0.9.57"),
+                Some(Modem::Other(0x0800)),
+                ["info tron.rtk_network", "info tron.modem_other"],
             ),
             (
                 None,
